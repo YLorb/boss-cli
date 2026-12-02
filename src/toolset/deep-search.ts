@@ -1676,7 +1676,7 @@ export async function runBossSearchSet(opts: {
 
       const snap = await readSearchFormSnapshot(page);
       return renderFormSnapshotOnly(snap);
-    });
+    }, { ensureMenuList: false });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error(`[boss-cli] boss_search_set error: ${message}`);
@@ -1726,7 +1726,7 @@ export async function runBossSearch(opts: BossSearchOptions = {}): Promise<strin
       if (opts.json) return JSON.stringify({ matched: true, form: snap, candidates: geeks });
       const listTitle = shouldMatch ? '本次新增推荐简历（最新20条）' : '推荐简历';
       return renderDeepSearchOutput(snap, geeks, actionLine, listTitle);
-    });
+    }, { ensureMenuList: false });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error(`[boss-cli] boss_search error: ${message}`);

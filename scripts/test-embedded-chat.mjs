@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 let page;
 mock.module('../dist/toolset/contact-notice.js',{namedExports:{dismissContactNotice:async()=>{throw Error('embedded chat must not dismiss contact notices');}}});
-mock.module('../dist/toolset/check.js',{namedExports:{runCheck:async()=> 'true',runStatus:async()=> '{}',withGuardedReadOnlyPage:async()=>{throw Error('unexpected sidebar read');}}});
+mock.module('../dist/toolset/check.js',{namedExports:{runCheck:async()=> 'true',runStatus:async()=> '{}',withReadOnlyPage:async()=>{throw Error('unexpected browser access');},withGuardedReadOnlyPage:async()=>{throw Error('unexpected sidebar read');}}});
 mock.module('../dist/common/boss_session_page.js',{namedExports:{withBossSessionPage:async(fn,opts)=>{assert.deepEqual(opts,{ensureChatShell:false,ensureMenuList:false});return fn(page);}}});
 const {sendEmbeddedChat,validateEmbeddedState,EMBEDDED_STATE_SCRIPT}=await import('../dist/toolset/embedded-chat.js');
 const {CHAT_INPUT_TEXT_READER}=await import('../dist/common/chat_input_text.js');

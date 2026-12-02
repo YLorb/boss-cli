@@ -1,28 +1,99 @@
 import assert from 'node:assert/strict';
 import { test, mock } from 'node:test';
 import vm from 'node:vm';
-mock.module('../dist/browser/index.js', { namedExports: {
-  SIDEBAR_NAV_AFTER_CLICK_MS: { min: 0, max: 0 },
-  sleepRandom: async () => {},
-} });
-const { clickBossSidebarMenuToPath } = await import('../dist/common/boss_sidebar_nav.js');
+const { ensurePage } = await import('../dist/common/ensure_page.js');
 
-test('sidebar string scripts execute the click and verify the resulting pathname', async () => {
-  let clicks = 0;
-  const location = { pathname: '/web/chat/recommend' };
-  class HTMLElement {
-    getAttribute() { return '/web/chat/job/list'; }
-    scrollIntoView() {}
-    click() { clicks++; location.pathname = '/web/chat/job/list'; }
-  }
-  const context = { HTMLElement, document: { querySelectorAll: () => [new HTMLElement()] }, window: { location } };
-  const page = {
-    evaluate: async script => vm.runInNewContext(script, context),
-    waitForFunction: async script => assert.equal(vm.runInNewContext(script, context), true),
-  };
-  await clickBossSidebarMenuToPath(page, '职位管理', '/web/chat/job/list');
-  assert.equal(clicks, 1);
+const origin = 'https://www.zhipin.com.test';
+const startUrl = origin + '/web/chat/recommend';
+const targetPath = '/web/chat/job/list';
+const targetUrl = origin + targetPath;
+const navigate = page => ensurePage(page, {
+  name: '职位管理页', targetUrl, matches: url => new URL(url).pathname === targetPath,
 });
+
+function fixture({ view = 'collapsed', destination = targetUrl } = {}) {
+  let href = startUrl;
+  const clicks = [];
+  const loads = [];
+  const item = {
+    textContent: view === 'expanded' ? '职位管理' : '▣',
+    closest: selector => selector === '.menu-list a' && view !== 'expanded' ? { origin, pathname: targetPath } : null,
+    querySelector: () => null,
+    checkVisibility: () => true,
+    getBoundingClientRect: () => view === 'offscreen'
+      ? { left: 700, right: 740, top: 0, bottom: 32 }
+      : { left: -10, right: 40, top: 0, bottom: 32 },
+    contains: hit => hit === item,
+  };
+  const hiddenCopy = { ...item, checkVisibility: () => false };
+  const context = {
+    location: {
+      get href() { return href; },
+      get origin() { return new URL(href).origin; },
+      get pathname() { return new URL(href).pathname; },
+    },
+    document: {
+      visibilityState: 'visible',
+      documentElement: { clientWidth: 640, clientHeight: 480 },
+      querySelectorAll: selector => {
+        assert.equal(selector, '.menu-list .menu-item-content');
+        return [hiddenCopy, item];
+      },
+      elementFromPoint: () => view === 'covered' ? {} : item,
+    },
+  };
+  const run = script => vm.runInNewContext(script, context);
+  const page = {
+    evaluate: async script => run(script),
+    waitForFunction: async script => {
+      const result = run(script);
+      if (!result) throw Object.assign(new Error('timed out'), { name: 'TimeoutError' });
+      return { jsonValue: async () => result, dispose: async () => {} };
+    },
+    mouse: { click: async (x, y) => { clicks.push([x, y]); if (destination) href = destination; } },
+    goto: async url => { loads.push(url); href = url; },
+  };
+  return { page, clicks, loads };
+}
+
+test('sidebar uses the visible portion of the collapsed entry and reconciles the document URL', async () => {
+  const { page, clicks, loads } = fixture();
+  assert.equal(await navigate(page), 'click');
+  assert.equal(await navigate(page), 'current');
+  assert.deepEqual(clicks, [[20, 16]]);
+  assert.deepEqual(loads, []);
+});
+
+test('an expanded sidebar without a route href can be matched by the exact label', async () => {
+  const { page, clicks, loads } = fixture({ view: 'expanded' });
+  assert.equal(await navigate(page), 'click');
+  assert.deepEqual(clicks, [[20, 16]]);
+  assert.deepEqual(loads, []);
+});
+
+for (const view of ['covered', 'offscreen']) {
+  test(`a ${view} sidebar falls back to one URL load without dispatching a click`, async () => {
+    const { page, clicks, loads } = fixture({ view });
+    assert.equal(await navigate(page), 'goto');
+    assert.deepEqual(clicks, []);
+    assert.deepEqual(loads, [targetUrl]);
+  });
+}
+
+test('a click with no route change falls back once', async () => {
+  const { page, clicks, loads } = fixture({ destination: '' });
+  assert.equal(await navigate(page), 'goto');
+  assert.equal(clicks.length, 1);
+  assert.deepEqual(loads, [targetUrl]);
+});
+
+test('an unexpected route stops before loading the target URL', async () => {
+  const { page, clicks, loads } = fixture({ destination: origin + '/web/user/' });
+  await assert.rejects(navigate(page), /页面跳转到了其他地址/);
+  assert.equal(clicks.length, 1);
+  assert.deepEqual(loads, []);
+});
+
 
 test('session waits for the initial page target before enumerating existing tabs', async () => {
   let ready = false;

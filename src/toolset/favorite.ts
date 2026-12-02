@@ -4,39 +4,78 @@ import { withBossSessionPage } from '../common/boss_session_page.js';
 type FavoriteContext = { candidateId: string; pageUrl: string; hostUrl: string; recommend: boolean };
 type FavoriteReceipt = { status: string; clicked: boolean; favorited: boolean; busy: boolean; identityVerified: true; candidateId: string; rect: {x:number;y:number;width:number;height:number} };
 
-/** One known resume toolbar; no selector fallback, component method or API request. */
+const SIDEBAR_FAVORITE = '.resume-right-side .resume-simple-box .operation-button-list .like-icon-and-text';
+const INLINE_FAVORITE = '.geek-base-info-wrap .operate > .interested';
+const RECOMMEND_FOOTER_FAVORITE = '.resume-simple-box .communication.icon-coop-forward.shareReport .dialog-footer .pull-left .like-icon-and-text';
+
+/** Select exactly one visible control across the supported layouts and click through the DOM. */
 function favoriteScript(context: FavoriteContext, click: boolean): string {
+  const selectors = [SIDEBAR_FAVORITE, INLINE_FAVORITE];
+  if (context.recommend) selectors.push(RECOMMEND_FOOTER_FAVORITE);
   return `(() => {
     const expected=${JSON.stringify(context)};
     if(location.href!==expected.hostUrl||top.location.href!==expected.pageUrl)throw Error('收藏期间页面导航，停止');
     const visible=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return r.width>0&&r.height>0&&s.display!=='none'&&s.visibility!=='hidden';};
     const unique=(selector,root)=>{const nodes=[...root.querySelectorAll(selector)].filter(visible);if(nodes.length!==1)throw Error('收藏控件范围不唯一：'+selector+' count='+nodes.length);return nodes[0];};
     if(expected.recommend&&[...top.document.querySelectorAll('.resume-middle-wrap')].some(visible))throw Error('推荐页主文档出现非预期简历面板');
-    const panel=unique('.resume-middle-wrap',document),box=unique('.resume-right-side .resume-simple-box',panel);
+    const panel=unique('.resume-middle-wrap',document);
     const resumeFrame=unique('iframe[src*="c-resume"]',panel),resumeUrl=new URL(resumeFrame.src);
     if(resumeUrl.origin!=='https://www.zhipin.com'||!resumeUrl.pathname.startsWith('/web/frame/c-resume/'))throw Error('简历 iframe 来源不符');
-    const vm=box.__vue__,props=vm?.$props;
-    const card=props?.[expected.recommend?'dataSource':'geekInfo'],resume=props?.[expected.recommend?'personInfo':'resumeInfo'];
-    if(card?.encryptGeekId!==expected.candidateId||resume?.encryptGeekId!==expected.candidateId)throw Error('收藏候选人双 ID 核验失败');
-    const button=unique('.operation-button-list .like-icon-and-text',box);
-    const label=unique('.btn-text',button).textContent.trim(),icon=unique('.like-icon',button);
-    const component=vm.alreadyInterested;
-    if(![0,1,false,true].includes(component))throw Error('收藏组件状态缺失或未知');
-    const favorited=component===1||component===true;
-    if(label!==(favorited?'已收藏':'收藏')||icon.classList.contains('like-icon-active')!==favorited)throw Error('收藏文案、图标与组件状态不一致');
-    // ResumeSimple receives the handler as a prop; ResumeRoot owns its loading state.
-    const handler=props.handleInterested,owners=[],seen=new Set();
-    if(typeof handler!=='function')throw Error('收藏处理函数关联缺失');
-    for(let owner=vm.$parent;owner;owner=owner.$parent){
-      if(seen.has(owner))throw Error('收藏组件父级关联循环');
-      seen.add(owner);
-      if(owner.$options?.name==='ResumeRoot'&&owner.handleInterested===handler)owners.push(owner);
+    const button=unique(${JSON.stringify(selectors.join(', '))},panel);
+    const inline=button.matches(${JSON.stringify(INLINE_FAVORITE)});
+    const footer=expected.recommend&&button.matches(${JSON.stringify(RECOMMEND_FOOTER_FAVORITE)});
+    const componentRoot=button.closest(inline?'.geek-base-info-wrap':'.resume-simple-box');
+    const vm=componentRoot?.__vue__,props=vm?.$props;
+    if(!props)throw Error('收藏按钮所属组件缺失');
+
+    const ancestors=[],seen=new Set();
+    for(let parent=vm.$parent;parent;parent=parent.$parent){
+      if(seen.has(parent))throw Error('收藏组件父级关联循环');
+      seen.add(parent);
+      ancestors.push(parent);
     }
+    const owners=ancestors.filter(parent=>parent.$options?.name==='ResumeRoot'&&
+      (inline||footer||parent.handleInterested===props.handleInterested));
     if(owners.length!==1)throw Error('收藏请求组件关联不唯一：count='+owners.length);
     const owner=owners[0];
+    let card,resume;
+    if(inline){
+      const sources=ancestors.filter(parent=>parent.$options?.name==='LibStandardResume');
+      const source=sources[0];
+      if(vm.$options?.name!=='GeekBaseInfoAnonymous'||props.showCollect!==true||sources.length!==1||
+          ancestors.indexOf(source)>=ancestors.indexOf(owner))throw Error('简历星标组件关联不符');
+      const listeners=owner._events?.interested;
+      if(typeof vm.handleInterest!=='function'||!Array.isArray(listeners)||listeners.length!==1||
+          typeof owner.handleInterested!=='function'||listeners[0]!==owner.handleInterested)throw Error('收藏处理函数关联缺失');
+      card=source.$props?.currGeek?.geekCard;
+      resume=source.$props?.resumeInfo;
+    }else{
+      if(footer ? vm.$options?.name!=='ResumeSimple'||typeof vm.setLikeStatus!=='function' : typeof props.handleInterested!=='function') {
+        throw Error('收藏处理函数关联缺失');
+      }
+      card=props[expected.recommend?'dataSource':'geekInfo'];
+      resume=props[expected.recommend?'personInfo':'resumeInfo'];
+    }
+    if(card?.encryptGeekId!==expected.candidateId||resume?.encryptGeekId!==expected.candidateId)throw Error('收藏候选人双 ID 核验失败');
     if(owner.resumeInfo?.encryptGeekId!==expected.candidateId)throw Error('收藏请求组件候选人 ID 不符');
-    if(typeof owner.isLikeLoading!=='boolean')throw Error('收藏请求状态缺失或未知：component=ResumeRoot type='+typeof owner.isLikeLoading);
-    const busy=owner.isLikeLoading,r=button.getBoundingClientRect();
+    const component=inline?props.alreadyInterested:footer?vm.enshrineGeek:vm.alreadyInterested;
+    if(![0,1,false,true].includes(component))throw Error('收藏组件状态缺失或未知');
+    const favorited=component===1||component===true;
+    if(inline){
+      const state=owner.resumeInfo.alreadyInterested;
+      const icon=unique('i.icon',button);
+      if(![0,1,false,true].includes(state)||(state===1||state===true)!==favorited||
+          button.getAttribute('aria-label')!==(favorited?'取消收藏':'收藏牛人')||
+          button.classList.contains('already-interested')!==favorited||
+          icon.classList.contains('iboss-xingbiao-mian')!==favorited||
+          icon.classList.contains('iboss-xingbiao-xian')===favorited)throw Error('收藏文案、图标与组件状态不一致');
+    }else{
+      const label=unique('.btn-text',button).textContent.trim(),icon=unique('.like-icon',button);
+      if(label!==(favorited?'已收藏':'收藏')||icon.classList.contains('like-icon-active')!==favorited)throw Error('收藏文案、图标与组件状态不一致');
+    }
+    const requestOwner=footer?vm:owner;
+    if(typeof requestOwner.isLikeLoading!=='boolean')throw Error('收藏请求状态缺失或未知：component='+(footer?'ResumeSimple':'ResumeRoot')+' type='+typeof requestOwner.isLikeLoading);
+    const busy=requestOwner.isLikeLoading,r=button.getBoundingClientRect();
     const result={status:favorited?'already-favorited':'not-favorited',clicked:false,favorited,busy,identityVerified:true,candidateId:expected.candidateId,rect:{x:r.x,y:r.y,width:r.width,height:r.height}};
     if(!${JSON.stringify(click)})return result;
     if(busy)throw Error('收藏请求正在进行，未点击');

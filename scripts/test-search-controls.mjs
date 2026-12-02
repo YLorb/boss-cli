@@ -7,12 +7,28 @@ let activePage;
 mock.module('../dist/common/boss_session_page.js', {
   namedExports: { withBossSessionPage: async callback => callback(activePage) },
 });
+mock.module('../dist/toolset/check.js', {
+  namedExports: { withReadOnlyPage: async callback => callback(activePage) },
+});
 const { runNormalSearch, runSearchControl } = await import('../dist/toolset/normal-search.js');
 const { assertFormalCommand } = await import('../dist/cli/formal_arguments.js');
 
-function setup(labels, { withButton = true, selectedLabel, resetCityOnJob = false } = {}) {
+function setup(labels, { withButton = true, withResponse = true, selectedLabel, resetCityOnJob = false, reloadCity } = {}) {
   const events = [];
   const page = new EventEmitter();
+  let url = 'https://www.zhipin.com/web/chat/search';
+  const main = { url: () => url };
+  page.url = main.url;
+  page.mainFrame = () => main;
+  let currentFrame;
+  function reload(route = url) {
+    const previous = currentFrame;
+    currentFrame = { ...previous, detached: false };
+    previous.detached = true;
+    url = route;
+    page.emit('framenavigated', main);
+    page.emit('framedetached', previous);
+  }
   let menuOpen = false;
   let job = '当前岗位';
   const model = {
@@ -39,7 +55,16 @@ function setup(labels, { withButton = true, selectedLabel, resetCityOnJob = fals
   const cityInput = { ...element(), value: '', click() {}, dispatchEvent() {} };
   const city = { ...element('深圳'), click() {
     events.push(['city', '深圳']);
+    if (reloadCity === 'redirect') {
+      reload('https://www.zhipin.com/web/user/');
+      throw Error('Execution context was destroyed');
+    }
     Object.assign(model.params$, { cityName: '深圳', city: '101280600' });
+    if (reloadCity === 'wrong-job') model.params$.jobId = 'different';
+    if (reloadCity === 'after' || reloadCity === 'wrong-job') {
+      reload();
+      throw Error('Execution context was destroyed');
+    }
   }};
   const opener = { ...element(), get textContent() { return job; }, click() { menuOpen = !menuOpen; } };
   const rows = labels.map((label, index) => ({
@@ -55,11 +80,15 @@ function setup(labels, { withButton = true, selectedLabel, resetCityOnJob = fals
   }));
   const button = { ...element(), closest: () => null, click() {
     events.push(['submit', input.value]);
+    if (!withResponse) {
+      assert.equal(page.listenerCount('response'), 0);
+      return;
+    }
     const params = new URLSearchParams({ jobId: model.params$.jobId, page: '1' });
     if (model.params$.city) params.set('city', model.params$.city);
     if (input.value) params.set('keywords', input.value);
     model.params$.keywords = input.value || undefined;
-    const request = { frame: () => frame, url: () => 'https://fixture.invalid/wapi/zpitem/web/boss/search/geeks.json?' + params };
+    const request = { frame: () => currentFrame, url: () => 'https://fixture.invalid/wapi/zpitem/web/boss/search/geeks.json?' + params };
     page.emit('request', request);
     page.emit('response', { request: () => request, ok: () => true, json: async () => ({ code: 0, zpData: { geeks: [] } }) });
   }};
@@ -88,8 +117,12 @@ function setup(labels, { withButton = true, selectedLabel, resetCityOnJob = fals
   });
   const frame = {
     page: () => page,
-    url: () => 'https://fixture.invalid/web/frame/search/',
-    evaluate: async script => vm.runInContext(script, context),
+    parentFrame: () => main,
+    url: () => 'https://www.zhipin.com/web/frame/search/',
+    async evaluate(script) {
+      if (this.detached) throw Error('Attempted to use detached Frame');
+      return vm.runInContext(script, context);
+    },
     waitForFunction: async script => assert.ok(vm.runInContext(script, context), script),
     $$: async () => [{
       click: async () => {},
@@ -97,9 +130,27 @@ function setup(labels, { withButton = true, selectedLabel, resetCityOnJob = fals
     }],
   };
   context.cityInput = cityInput;
-  page.url = () => 'https://www.zhipin.com/web/chat/search';
-  page.waitForSelector = async () => ({ contentFrame: async () => frame });
-  page.keyboard = { type: async value => { cityInput.value = value; } };
+  currentFrame = frame;
+  page.frames = () => [currentFrame];
+  page.waitForSelector = async () => ({ contentFrame: async () => currentFrame });
+  page.waitForFunction = async script => {
+    const host = {
+      contentDocument: { ...document, location: new URL(currentFrame.url()) },
+      contentFrame: async () => currentFrame,
+    };
+    const result = vm.runInNewContext(script, {
+      document: { querySelectorAll: () => [host] }, location: new URL(url),
+    });
+    assert.equal(result, host, '确认必须在当前搜索页的 iframe 中看到目标状态');
+    return { asElement: () => host, dispose: async () => {} };
+  };
+  page.keyboard = { type: async value => {
+    cityInput.value += value;
+    if (reloadCity === 'before') {
+      reload();
+      throw Error('Execution context was destroyed');
+    }
+  } };
   activePage = page;
   return events;
 }
@@ -131,20 +182,41 @@ test('ambiguous or unmatched jobs return options and leave the search unsubmitte
   }
 });
 
-test('combined search sets the specified city, selects the job, clears the keyword, then clicks once', async () => {
+test('combined search selects the job, sets the city, clears the keyword, then clicks once', async () => {
   const events = setup(['后训练平台工程师']);
-  const result = JSON.parse(await runNormalSearch('', true, { city: '深圳', job: '后训练平台工程师' }));
-  assert.deepEqual(events, [['city', '深圳'], ['job', '后训练平台工程师'], ['keyword', ''], ['submit', '']]);
+  const result = JSON.parse(await runNormalSearch('', true, { city: '深圳市', job: '后训练平台工程师' }));
+  assert.deepEqual(events, [['job', '后训练平台工程师'], ['city', '深圳'], ['keyword', ''], ['submit', '']]);
   assert.equal(result.keyword, '');
   assert.equal(result.job, '后训练平台工程师');
   assert.deepEqual(result.candidates, []);
 });
 
-test('combined search restores the specified city when job selection clears it', async () => {
+test('combined search sets the city just once, after job selection clears it', async () => {
   const events = setup(['后训练平台工程师'], { resetCityOnJob: true });
   const result = JSON.parse(await runNormalSearch('', true, { city: '深圳', job: '后训练平台工程师' }));
-  assert.deepEqual(events, [['city', '深圳'], ['job', '后训练平台工程师'], ['city', '深圳'], ['keyword', ''], ['submit', '']]);
+  assert.deepEqual(events, [['job', '后训练平台工程师'], ['city', '深圳'], ['keyword', ''], ['submit', '']]);
   assert.equal(result.city, '深圳');
+});
+
+test('a city click can reload the workbench and combined search uses the replacement frame', async () => {
+  const events = setup(['后训练平台工程师'], { reloadCity: 'after' });
+  const result = JSON.parse(await runNormalSearch('SFT', true, { city: '深圳', job: '后训练平台工程师' }));
+  assert.equal(result.city, '深圳');
+  assert.deepEqual(events, [['job', '后训练平台工程师'], ['city', '深圳'], ['keyword', 'SFT'], ['submit', 'SFT']]);
+});
+
+test('search stops if the workbench navigates before the city click or leaves the search page after it', async () => {
+  for (const [reloadCity, stage] of [['before', '键入城市'], ['redirect', '点击后确认']]) {
+    const events = setup([], { reloadCity });
+    await assert.rejects(runSearchControl({ action: 'city', value: '深圳' }, true), new RegExp('顶层页面导航.*阶段=' + stage));
+    assert.deepEqual(events, reloadCity === 'before' ? [] : [['city', '深圳']]);
+  }
+});
+
+test('an updated city with a different job ID does not confirm a reload', async () => {
+  const events = setup([], { reloadCity: 'wrong-job' });
+  await assert.rejects(runSearchControl({ action: 'city', value: '深圳' }, true), /阶段=点击后确认/);
+  assert.deepEqual(events, [['city', '深圳']]);
 });
 
 test('split submit allows empty city and keyword and uses a single search click', async () => {
@@ -156,6 +228,30 @@ test('split submit allows empty city and keyword and uses a single search click'
   assert.deepEqual(events, [['job', '后训练平台工程师'], ['keyword', ''], ['submit', '']]);
   assert.equal(result.submitted, true);
   assert.equal(result.city, '');
+  assert.equal(result.candidates, undefined);
+});
+
+test('city readback and read-only result check accept the optional 市 suffix', async () => {
+  const events = setup(['后训练平台工程师']);
+  const city = JSON.parse(await runSearchControl({ action: 'city', value: '深圳市' }, true));
+  assert.equal(city.city, '深圳');
+  const expected = { job: '当前岗位', keyword: '新关键词', city: '深圳市' };
+  await runSearchControl({ action: 'keyword', value: expected.keyword }, true);
+  assert.equal(await runSearchControl({ action: 'check', expected }, true), 'false');
+  await runSearchControl({ action: 'submit' }, true);
+  assert.equal(await runSearchControl({ action: 'check', expected }, true), 'true');
+  assert.equal(await runSearchControl({ action: 'check', expected: { ...expected, city: '深' } }, true), 'false');
+  assert.deepEqual(events, [['city', '深圳'], ['keyword', '新关键词'], ['submit', '新关键词']]);
+});
+
+test('submit returns after the click even when the response has not arrived', async () => {
+  const events = setup([], { withResponse: false });
+  await runSearchControl({ action: 'keyword', value: '新关键词' }, true);
+  const result = JSON.parse(await runSearchControl({ action: 'submit' }, true));
+  assert.equal(result.submitted, true);
+  assert.equal(result.candidates, undefined);
+  assert.equal(await runSearchControl({ action: 'check', expected: { job: '当前岗位', keyword: '新关键词' } }, true), 'false');
+  assert.deepEqual(events, [['keyword', '新关键词'], ['submit', '新关键词']]);
 });
 
 test('missing search button exposes the failure without submitting', async () => {
@@ -169,6 +265,8 @@ test('formal search allows empty values in split and combined forms', () => {
     ['--city', ''], ['--keyword', ''], ['--job', '后训练平台'],
     ['', '--job', '后训练平台'], ['--city', '', '--job', '后训练平台'],
     ['关键词', '--job', '后训练平台'], ['--submit'],
+    ['--check', '--job', '后训练平台', '--keyword', '', '--city', ''],
   ]) assert.doesNotThrow(() => assertFormalCommand(['search', ...args, '--json']));
   assert.throws(() => assertFormalCommand(['search', '--job', '', '--json']));
+  assert.throws(() => assertFormalCommand(['search', '--check', '--submit', '--job', '后训练平台', '--keyword', '', '--json']));
 });

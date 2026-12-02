@@ -17,6 +17,10 @@ export const SEARCH_STATE_SCRIPT = `(() => {
 const endpoint='/wapi/zpitem/web/boss/search/geeks.json';
 export type SearchQueryEvidence={keyword:string;jobId:string;cards:{id:string;lid:string}[]};
 
+export function searchCityKey(name?: string): string {
+ return (name ?? '').replace(/\s+/g, '').replace(/市$/, '');
+}
+
 export function responseCards(payload:any):SearchQueryEvidence['cards'] {
  if(payload?.code!==0)throw Error(`搜索接口失败：code=${payload?.code}；message=${payload?.message||''}`);
  if(!Array.isArray(payload.zpData?.geeks))throw Error('搜索响应缺少geeks数组，不能当成零结果');
@@ -39,7 +43,7 @@ export function searchMatchesEvidenceScript(e:SearchQueryEvidence):string {
 export async function submitSearchQuery(frame:Frame,keyword:string,submit:()=>Promise<void>,timeout=20_000, cityName?:string):Promise<SearchQueryEvidence> {
  const initial=await frame.evaluate(SEARCH_STATE_SCRIPT) as any;
  if(initial.loading||initial.initializing!==false)throw Error('搜索列表仍在加载，不能提交新查询');
- if(cityName && (initial.params.cityName!==cityName || !initial.params.city))throw Error('城市参数尚未确认，不能提交搜索');
+ if(cityName && (searchCityKey(initial.params.cityName)!==searchCityKey(cityName) || !initial.params.city))throw Error('城市参数尚未确认，不能提交搜索');
  const page=frame.page(),pending=new Set<HTTPRequest>();
  let requestCount=0, settled=false;
  let resolve!:(value:{data?:any;error?:Error})=>void;

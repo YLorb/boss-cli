@@ -50,6 +50,7 @@ boss status --json
 | send ... --embedded --text 正文 --check | 上述内嵌身份匹配、可编辑无草稿、已加载消息没有同文 |
 | check --page recommend --job 岗位 --json | 正式任务核对当前推荐岗位 |
 | check --state online-resume-open --json | 正式任务核对独立在线简历页或在线简历弹层 |
+| search --check --job 岗位 --keyword 关键词 [--city 城市] --json | 当前搜索页已加载第 1 页，期望条件与当前状态匹配，组件和页面卡片的 ID/lid 一致；只读检查当前快照 |
 | --check-login | 已登录为true、未登录为false、无法判断报错 |
 
 原条件动作改名：`recommend 岗位 --ensure-job` 在岗位不同情况下选择；`back --if-open` 在已打开简历时返回/关闭，已在列表时不动。它们是业务动作，不是检查，仍须符合本轮授权。

@@ -36,6 +36,8 @@ boss jd "模型评估工程师" --json
 | `dismiss-contact-notice` | `status,clicked,target,contactConfirmed` | status 为 contact-notice-dismissed；只关闭已核验候选人的已知畅聊卡使用成功提示，不触达或打开聊天；不支持 --check |
 | `recommend` | `job,candidates` | 每张实际卡片一项，保留 `geekId,name,salary,baseInfo,expect,experience,advantage,highlights,canGreet,hasHistoryChat,hasViewed`，新增work/education数组；缺失不阻止preview |
 | `search` | `keyword,job,candidates` | `candidateId,name,active,labels,basicInfo,summary,tags,expectation,work,education,reason,contactText`；带关键词时等待本次响应并核验ID/查询标识，成功空数组才是零结果 |
+| `search --submit` | `action,submitted,city,cityCode,job,jobId,keyword` | `submitted:true` 表示已点击一次，条件取自提交前快照 |
+| `search --check` | `true` / `false` | 只读比较预期条件和当前第 1 页渲染结果 |
 | `deep-search` | `matched,form` | form 保留岗位、要求、剩余次数文字/数值、按钮文字和禁用状态 |
 | `deep-search --match` | `matched,form,candidates` | candidates 含 `name,meta,work,edu,reason`，最新 20 条；排除“继续沟通”候选人 |
 | `positions` | `jobs,totalText,url` | 每项 `id,title,label,status,meta,viewed,chatted,interested` |

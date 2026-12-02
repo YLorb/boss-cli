@@ -728,11 +728,19 @@ async function executeCommandBody(argv: string[]): Promise<string> {
   if (cmd === 'search-more') return runSearchMore(parseSearchMoreArgs(tail), json);
 
   if (cmd === 'search') {
-    const { rest, opts, flags } = parseOpts(tail,new Set(['submit']));
-    if ([...flags].some(f=>f!=='submit') || Object.keys(opts).some(key=>!['city','job','keyword'].includes(key))) {
+    const { rest, opts, flags } = parseOpts(tail,new Set(['submit','check']));
+    if ([...flags].some(f=>!['submit','check'].includes(f)) || Object.keys(opts).some(key=>!['city','job','keyword'].includes(key))) {
       die('❌ 搜索参数无效。用法见 boss commands search --json');
     }
     const keyword = rest.join(' ').trim();
+    if (flags.has('check')) {
+      const job = opts.job?.trim();
+      const expectedKeyword = opts.keyword?.trim();
+      if (rest.length || flags.has('submit') || !job || expectedKeyword === undefined || expectedKeyword.length > 20) {
+        die('用法：search --check --job <岗位> --keyword <关键词或空串> [--city <城市或空串>] --json');
+      }
+      return implSearchControl({action:'check',expected:{job,keyword:expectedKeyword,city:opts.city?.trim()}},json);
+    }
     if(flags.has('submit')) {
       if(rest.length||Object.keys(opts).length)die('search --submit 不与设置选项混用');
       return implSearchControl({action:'submit'},json);

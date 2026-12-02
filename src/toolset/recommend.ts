@@ -8,6 +8,7 @@ import {
 import { withBossSessionPage } from '../common/boss_session_page.js';
 import { ensurePage } from '../common/ensure_page.js';
 import { waitForFrameAttachment } from '../common/resume_frame_locator.js';
+import { isSelectionContextLost, watchSelectionNavigation } from '../common/selection_navigation.js';
 import { RECOMMEND_CARD_ROOT_SELECTOR, recommendTargetScript } from './recommend_identity.js';
 import { recommendJobKey, recommendJobQuery } from './recommend_job.js';
 
@@ -105,6 +106,7 @@ async function waitForReadyRecommendFrame(page: Page, expected?: string, beforeF
   const timeoutMs = expected === undefined ? 18_000 : 10_000;
   const started = Date.now();
   const element = await page.waitForFunction(`(() => {
+    if (location.origin + location.pathname.replace(/\\/+$/, '') !== ${JSON.stringify(BOSS_CHAT_RECOMMEND_URL)}) return false;
     const frames = document.querySelectorAll('iframe[name="recommendFrame"]');
     if (frames.length > 1) throw Error('推荐 iframe 不唯一');
     const host = frames[0], doc = host?.contentDocument;
@@ -140,7 +142,9 @@ async function waitForReadyRecommendFrame(page: Page, expected?: string, beforeF
   } finally { await element.dispose(); }
 }
 
-export async function selectRecommendJob(frame: Frame, keyword: string, checkJob = false): Promise<RecommendJobSelection> {
+export async function selectRecommendJob(
+  frame: Frame, keyword: string, checkJob = false, {allowWorkbenchReload = true} = {},
+): Promise<RecommendJobSelection> {
   const kw = keyword.trim();
   if (!kw) {
     return {label: await readCurrentRecommendJobLabel(frame), frame};
@@ -148,37 +152,23 @@ export async function selectRecommendJob(frame: Frame, keyword: string, checkJob
   const current = await readCurrentRecommendJobLabel(frame);
   const normalize = recommendJobKey;
   if (normalize(current) === normalize(kw)) return {label:current, frame};
-  const page = frame.page();
-  let topNavigation = false, frameNavigation = false, frameDetached = false;
-  const navigated = (changed: Frame) => {
-    if (changed === page.mainFrame()) topNavigation = true;
-    if (changed === frame) frameNavigation = true;
-  };
-  const detached = (changed: Frame) => { if (changed === frame) frameDetached = true; };
-  let confirming = false;
-  const verify = (cause?: unknown) => {
-    const reason = topNavigation ? '顶层页面导航' : !confirming && frameDetached ? '推荐 iframe 已分离' : !confirming && frameNavigation ? '推荐 iframe 导航' : '';
-    if (reason) throw new Error(`推荐页切换岗位中止：${reason}，目标岗位=${kw}`, {cause});
-  };
-  page.on('framenavigated', navigated);
-  page.on('framedetached', detached);
+  const navigation = watchSelectionNavigation(frame, BOSS_CHAT_RECOMMEND_URL, `推荐页切换岗位（目标=${kw}）`, '推荐', allowWorkbenchReload);
   try {
-    const result = await changeRecommendJob(frame, kw, checkJob, verify, () => { confirming = true; });
-    verify();
+    const result = await changeRecommendJob(frame, kw, checkJob, navigation);
+    navigation.verify();
     return result;
   } catch (error) {
-    verify(error);
-    throw error;
+    return navigation.fail(error);
   } finally {
-    page.off('framenavigated', navigated);
-    page.off('framedetached', detached);
+    navigation.dispose();
   }
 }
 
-async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, verify: () => void, startConfirmation: () => void) {
+async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, navigation: ReturnType<typeof watchSelectionNavigation>) {
   const kwLiteral = JSON.stringify(kw);
   const query = recommendJobQuery(kw);
 
+  navigation.stage('展开岗位菜单');
   const opened = (await frame.evaluate(`(() => {
     const host = document.querySelector(".job-selecter-wrap .ui-dropmenu-label");
     if (!(host instanceof HTMLElement)) return false;
@@ -193,7 +183,7 @@ async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, v
   }
   await sleepRandom(JOB_SELECT_ACTION_GAP_MS.min, JOB_SELECT_ACTION_GAP_MS.max);
   await waitForRecommendJobDropdownReady(frame);
-  verify();
+  navigation.stage('输入岗位并读取选项');
 
   const searched = (await frame.evaluate(`(() => {
     const kw = ${JSON.stringify(query)};
@@ -210,7 +200,7 @@ async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, v
   }
   await sleepRandom(JOB_SEARCH_ACTION_GAP_MS.min, JOB_SEARCH_ACTION_GAP_MS.max);
   await waitForRecommendJobSearchResults(frame, query);
-  verify();
+  navigation.stage('确认唯一岗位');
 
   const resolveOption = `(() => {
     const kw = ${kwLiteral};
@@ -244,7 +234,7 @@ async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, v
   }
   if (!picked.label) throw new Error(`岗位选择结果缺少名称：${kw}`);
   const label = picked.label;
-  verify();
+  navigation.verify();
   if (picked.changed === false) {
     await frame.evaluate(`(() => {
       const row = ${resolveOption};
@@ -260,7 +250,7 @@ async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, v
     return {label, frame};
   }
   if (typeof picked.beforeFingerprint !== 'string') throw Error('切岗前推荐列表前三张卡片的候选人 ID 缺失或重复');
-  startConfirmation();
+  navigation.beginConfirmation();
   try {
     await frame.evaluate(`(() => {
       const row = ${resolveOption};
@@ -273,9 +263,9 @@ async function changeRecommendJob(frame: Frame, kw: string, checkJob: boolean, v
     })()`);
   } catch (error) {
     // Replacing the iframe can destroy the command response. Only observe the selected job from here.
-    if (!(error instanceof Error) || !/execution context was destroyed|detached frame|frame got detached|cannot find context with specified id/i.test(error.message)) throw error;
+    if (!isSelectionContextLost(error)) throw error;
   }
-  verify();
+  navigation.verify();
   return waitForReadyRecommendFrame(frame.page(), label, picked.beforeFingerprint);
 }
 
@@ -544,7 +534,7 @@ export async function runRecommend(jobKeyword?: string, json = false, checkJob =
       if (json) return JSON.stringify({ job: selectedJob, candidates });
       const title = selectedJob ? `当前岗位：${selectedJob}` : '当前岗位：默认';
       return [title, '', renderRecommendList(candidates)].join('\n');
-    });
+    }, { ensureMenuList: false });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     throw new Error(`读取推荐列表失败：${message}`);

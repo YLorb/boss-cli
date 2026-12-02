@@ -8,7 +8,7 @@ import { splitJsonFlag } from '../dist/cli/output.js';
 const calls = [];
 mock.module('../dist/toolset/search-sidebar.js',{namedExports:{runSearchSidebar:async()=>{calls.push({name:'runSearchSidebar',args:[]});return JSON.stringify({readOnly:true,guarded:true});}}});
 mock.module('../dist/toolset/contact-notice.js',{namedExports:{dismissContactNotice:async(...args)=>{calls.push({name:'dismissContactNotice',args});return JSON.stringify({status:'contact-notice-dismissed'});}}});
-mock.module('../dist/toolset/check.js',{namedExports:{runCheck:async (...args)=>{calls.push({name:'runCheck',args});return 'true';},runStatus:async()=>'{"pageType":"chat"}'}});
+mock.module('../dist/toolset/check.js',{namedExports:{runCheck:async (...args)=>{calls.push({name:'runCheck',args});return 'true';},runStatus:async()=>'{"pageType":"chat"}',withReadOnlyPage:async()=>{throw Error('unexpected browser access');}}});
 const names = ['implChatAction','implChatSearch','implLogin','implListCandidates','implListUnreadCandidates','implOpenChatByIndex','implListPositions','implListPositionsWithOptions','implNormalSearch','implOpenChat','implOpenTargetChat','implAcceptTargetResume','implDownloadTargetResume','implRecommend','implPreview','implRecommendGreet','implSetBaiduCredentials','implBossSearch','implSendMessage'];
 mock.module('../dist/toolset/index.js', { namedExports: Object.fromEntries([...names,'implClearChatSearch','implSearchControl'].map(name => [name, async (...args) => {
   calls.push({name,args});
@@ -26,6 +26,18 @@ test('search sidebar exposes only a read and rejects action parameters',async()=
   assert.deepEqual(calls.at(-1),{name:'runSearchSidebar',args:[]});
   const before=calls.length;
   for(const args of [['search-sidebar','--click'],['search-sidebar','1'],['search-sidebar','--job','岗位']])await assert.rejects(executeCommand(args));
+  assert.equal(calls.length,before);
+});
+
+test('search submit and check route separately and refuse mixed flags', async () => {
+  await executeCommand(['search','--submit','--json']);
+  assert.deepEqual(calls.at(-1), { name:'implSearchControl', args:[{ action:'submit' },true] });
+  await executeCommand(['search','--check','--job','测试岗位','--keyword','','--city','深圳市','--json']);
+  assert.deepEqual(calls.at(-1), { name:'implSearchControl', args:[
+    { action:'check', expected:{ job:'测试岗位', keyword:'', city:'深圳市' } },true,
+  ] });
+  const before = calls.length;
+  await assert.rejects(executeCommand(['search','--submit','--check','--job','测试岗位','--keyword','','--json']));
   assert.equal(calls.length,before);
 });
 
@@ -161,8 +173,13 @@ test('invalid JSON commands fail before invoking a business action', async () =>
   assert.equal(calls.length,count);
 });
 
-test('real CLI emits a single JSON error with a nonzero exit code and no update notice', () => {
-  const result=spawnSync(process.execPath,['dist/cli/index.js','chat','--index','0','--json'],{encoding:'utf8',timeout:15000});
+test('real CLI emits a single JSON error with a nonzero exit code and no update notice', async (t) => {
+  const runsDir = await mkdtemp(path.resolve('output/cli-json-runs-'));
+  t.after(() => rmdir(runsDir));
+  const env = { ...process.env, BOSS_RUNS_DIR: runsDir };
+  delete env.BOSS_RUN_ID;
+  delete env.BOSS_TASK_CONFIG;
+  const result=spawnSync(process.execPath,['dist/cli/index.js','chat','--index','0','--json'],{encoding:'utf8',timeout:15000,env});
   assert.equal(result.status,1);
   const data=JSON.parse(result.stdout);
   assert.equal(data.ok,false);
@@ -186,7 +203,8 @@ function framePage(kind,evaluate) {
   const main={};
   const frame={url:()=>`https://www.zhipin.com/web/frame/${kind}`,parentFrame:()=>main,waitForFunction:async()=>{},evaluate};
   const host={contentFrame:async()=>frame};
-  return {url:()=>`https://www.zhipin.com/web/chat/${kind}`,mainFrame:()=>main,waitForSelector:async()=>host,
+  const url=()=>`https://www.zhipin.com/web/chat/${kind}`;
+  return {url,evaluate:async script=>{assert.equal(script,'location.href');return url();},mainFrame:()=>main,waitForSelector:async()=>host,
     waitForFunction:async()=>({asElement:()=>host,dispose:async()=>{}})};
 }
 
@@ -195,8 +213,10 @@ test('recommend and search expose original fields, including values omitted by t
   activePage=framePage('recommend',async script=>script.includes('return cards.map')?[candidate]:'测试岗位');
   assert.deepEqual(JSON.parse(await runRecommend(undefined,true)),{job:'测试岗位',candidates:[candidate]});
   const searchCandidate={name:'测试',active:'今日活跃',labels:[],basicInfo:'硕士',summary:'摘要',tags:['评测'],expectation:'深圳',work:['研发'],education:'大学',reason:'理由',contactText:'获取联系方式'};
-  activePage=framePage('search',async script=>script.includes('card-label')?[searchCandidate]:script.includes('.search-input')?'评估':'测试岗位');
-  assert.deepEqual(JSON.parse(await runNormalSearch(undefined,true)),{keyword:'评估',job:'测试岗位',candidates:[searchCandidate]});
+  activePage=framePage('search',async script=>script.includes('card-label')?[searchCandidate]:
+    script.includes('cityCode:s.params.city')?{city:'',jobId:'job-1',cityCode:''}:
+    script.includes('.search-input')?'评估':'测试岗位');
+  assert.deepEqual(JSON.parse(await runNormalSearch(undefined,true)),{keyword:'评估',job:'测试岗位',city:'',jobId:'job-1',cityCode:'',candidates:[searchCandidate]});
 });
 
 test('chat preserves roles, attachment presence and summary arrays without parsing text', async () => {
@@ -222,7 +242,8 @@ test('JD JSON reuses Markdown cache without browser access or modification', asy
 test('deep-search JSON preserves unknown count and disabled state without triggering match', async () => {
   const form={selectedJob:'测试岗位',coreRequirements:['Python'],bonusRequirements:[],remainingCountText:'',remainingCount:null,matchButtonText:'匹配',matchButtonDisabled:true};
   let reads=0;
-  activePage={url:()=> 'https://www.zhipin.com/web/chat/aiform',waitForFunction:async()=>{},evaluate:async()=>{reads++;return form;}};
+  const url='https://www.zhipin.com/web/chat/aiform';
+  activePage={url:()=>url,waitForFunction:async()=>{},evaluate:async script=>{if(script==='location.href')return url;reads++;return form;}};
   assert.deepEqual(JSON.parse(await runBossSearch({json:true})),{matched:false,form});
   assert.equal(reads,1);
 });

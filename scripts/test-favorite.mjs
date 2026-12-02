@@ -22,20 +22,52 @@ test('favorite uses one scoped click and never toggles an existing favorite off'
     await page.setContent('<iframe name="recommendFrame" src="/web/frame/recommend/" style="width:800px;height:700px;border:0"></iframe>');
     host=await (await page.$('iframe')).contentFrame();
    }
-   await host.setContent('<style>.like-icon-and-text{width:90px;height:80px;cursor:pointer}.like-icon{width:24px;height:24px}.btn-text{height:30px}.resume-middle-wrap{width:500px;height:450px}</style><div class="like-icon-and-text" id="outside">收藏</div><div class="resume-middle-wrap"><iframe src="/web/frame/c-resume/fixture" style="width:200px;height:80px"></iframe><div class="resume-right-side"><div class="resume-simple-box"><div class="operation-button-list"><div class="like-icon-and-text"><div class="like-icon"></div><div class="btn-text">收藏</div></div></div></div></div></div>');
+   const sidebar='<div class="resume-right-side"><div class="resume-simple-box"><div class="operation-button-list"><div class="like-icon-and-text"><div class="like-icon"></div><div class="btn-text">收藏</div></div></div></div></div>';
+   const inline='<div class="geek-base-info-wrap"><div class="operate"><div class="interested" aria-label="收藏牛人"><i class="icon iboss-xingbiao-xian"></i></div></div></div>';
+   const footer='<div class="resume-simple-box"><div class="communication icon-coop-forward shareReport"><div class="dialog-footer"><div class="btns"><div class="pull-left"><div class="like-icon-and-text"><div class="like-icon"></div><div class="btn-text">收藏</div></div></div></div></div></div></div>';
+   const controls=options.noControl?'':options.inline?inline:options.footer?footer:options.both?sidebar+inline:sidebar;
+   await host.setContent('<style>.like-icon-and-text,.interested{width:90px;height:80px;cursor:pointer}.like-icon,.interested i{display:block;width:24px;height:24px}.btn-text{height:30px}.resume-middle-wrap{width:500px;height:450px}</style><div class="like-icon-and-text" id="outside">收藏</div><div class="resume-middle-wrap"><iframe src="/web/frame/c-resume/fixture" style="width:200px;height:80px"></iframe>'+controls+'</div>');
    await host.evaluate(`(() => {
     const opts=${JSON.stringify(options)},recommend=${recommend};window.clicks=0;window.outsideClicks=0;
+    document.querySelector('#outside').onclick=()=>window.outsideClicks++;
+    if(opts.inline){
+      const base=document.querySelector('.geek-base-info-wrap'),button=base.querySelector('.interested'),icon=button.querySelector('i');
+      const card={encryptGeekId:opts.wrongId?'other':'candidate-1'}, resume={encryptGeekId:'candidate-1',alreadyInterested:0};
+      const handleInterested=()=>{};
+      const owner={$options:{name:'ResumeRoot'},resumeInfo:resume,isLikeLoading:!!opts.busy,handleInterested,
+        _events:{interested:[opts.wrongHandler?()=>{}:handleInterested]}};
+      const source={$options:{name:'LibStandardResume'},$props:{currGeek:{geekCard:card},resumeInfo:resume},$parent:owner};
+      const props={showCollect:true,alreadyInterested:0};
+      base.__vue__={$options:{name:'GeekBaseInfoAnonymous'},$props:props,$parent:source,handleInterest:()=>{}};
+      window.setFavorite=value=>{
+        resume.alreadyInterested=props.alreadyInterested=value;
+        button.classList.toggle('already-interested',!!value);
+        button.setAttribute('aria-label',value?'取消收藏':'收藏牛人');
+        icon.className='icon '+(value?'iboss-xingbiao-mian':'iboss-xingbiao-xian');
+      };
+      window.setFavorite(opts.existing?1:0);
+      if(opts.badLabel)button.setAttribute('aria-label','取消收藏');
+      button.onclick=()=>{window.clicks++;owner.isLikeLoading=true;setTimeout(()=>{window.setFavorite(1);owner.isLikeLoading=false;},60);};
+      return;
+    }
+    if(opts.noControl)return;
     const box=document.querySelector('.resume-simple-box'),button=box.querySelector('.like-icon-and-text'),icon=button.querySelector('.like-icon'),label=button.querySelector('.btn-text');
     const detail={encryptGeekId:opts.wrongId?'other':'candidate-1'},card={encryptGeekId:'candidate-1'};
     const handler=()=>{},owner={$options:{name:'ResumeRoot'},resumeInfo:detail,handleInterested:handler,isLikeLoading:false};
     const vm={$parent:{$parent:owner},$props:{...(recommend?{dataSource:card,personInfo:detail}:{geekInfo:card,resumeInfo:detail}),handleInterested:handler},alreadyInterested:0};box.__vue__=vm;
+    if(opts.footer){
+      vm.$options={name:'ResumeSimple'};
+      vm.setLikeStatus=()=>{};
+      vm.isLikeLoading=!!opts.busy;
+      delete owner.isLikeLoading; // The footer owns the request itself.
+    }
     if(opts.missingOwner)vm.$parent=null;
     if(opts.wrongOwnerId)owner.resumeInfo={encryptGeekId:'other'};
     if(opts.wrongHandler)owner.handleInterested=()=>{};
     if(opts.duplicateOwner)owner.$parent={...owner};
     if(opts.unknownBusy)delete owner.isLikeLoading;
     if(opts.badBusy)owner.isLikeLoading='false';
-    window.setFavorite=value=>{vm.alreadyInterested=value;label.textContent=value?'已收藏':'收藏';icon.classList.toggle('like-icon-active',!!value);};
+    window.setFavorite=value=>{vm[opts.footer?'enshrineGeek':'alreadyInterested']=value;label.textContent=value?'已收藏':'收藏';icon.classList.toggle('like-icon-active',!!value);};
     window.setFavorite(opts.existing?1:0);
     if(opts.badLabel)label.textContent='收藏';
     if(opts.badIcon)icon.classList.add('like-icon-active');
@@ -47,11 +79,32 @@ test('favorite uses one scoped click and never toggles an existing favorite off'
     if(opts.noPanel)document.querySelector('.resume-middle-wrap').remove();
     if(opts.blocked){const cover=document.createElement('div');cover.style='position:fixed;inset:0;z-index:99';document.body.appendChild(cover);}
     document.querySelector('#outside').onclick=()=>window.outsideClicks++;
-    button.onclick=()=>{window.clicks++;if(opts.navigate){history.replaceState({},'','/web/chat/index');return;}if(opts.changeId){detail.encryptGeekId='other';return;}if(opts.stall)return;owner.isLikeLoading=true;setTimeout(()=>{window.setFavorite(1);owner.isLikeLoading=false;},60);};
+    const requestOwner=opts.footer?vm:owner;
+    button.onclick=()=>{window.clicks++;if(opts.navigate){history.replaceState({},'','/web/chat/index');return;}if(opts.changeId){detail.encryptGeekId='other';return;}if(opts.stall)return;requestOwner.isLikeLoading=true;setTimeout(()=>{window.setFavorite(1);requestOwner.isLikeLoading=false;},60);};
    })()`);
    if(options.parentOverlay)await page.evaluate("(() => {const e=document.createElement('div');e.style='position:fixed;inset:0;z-index:100';document.body.appendChild(e);})()");
    return host;
   }
+  for(const layout of ['inline','footer'])await t.test('full-width recommendation verifies '+layout+' and clicks once without a sidebar',async()=>{
+   const host=await setup(true,{[layout]:true});
+   const check=JSON.parse(await executeCommand([...args,'--check']));
+   assert.equal(check.status,'not-favorited');
+   assert.equal(await host.evaluate('window.clicks'),0);
+   assert.equal(JSON.parse(await executeCommand(args)).status,'favorited');
+   assert.equal(JSON.parse(await executeCommand(args)).status,'already-favorited');
+   assert.equal(await host.evaluate('window.clicks'),1);
+   assert.equal(await host.evaluate('window.outsideClicks'),0);
+  });
+  for(const [options,error] of [
+   [{inline:true,wrongId:true},/双 ID/],[{inline:true,wrongHandler:true},/处理函数关联/],
+   [{inline:true,badLabel:true},/状态不一致/],[{inline:true,busy:true},/正在进行/],
+   [{inline:true,parentOverlay:true},/iframe 被遮挡/],[{footer:true,busy:true},/正在进行/],
+   [{both:true},/count=2/],[{noControl:true},/count=0/],
+  ])await t.test('full-width and mixed layouts stop safely '+JSON.stringify(options),async()=>{
+   const host=await setup(true,options);
+   await assert.rejects(executeCommand(args),error);
+   assert.equal(await host.evaluate('window.clicks+window.outsideClicks'),0);
+  });
   for(const recommend of [false,true]){
    await t.test((recommend?'recommend':'search')+' read-only, favorite once, repeat skips',async()=>{
     const host=await setup(recommend),url=page.url();

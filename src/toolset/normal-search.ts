@@ -2,10 +2,10 @@ import type { Frame, Page } from 'puppeteer-core';
 import { RESUME_PREVIEW_OPEN_GAP_MS, sleepRandom } from '../browser/index.js';
 import { withBossSessionPage } from '../common/boss_session_page.js';
 import { ensurePage } from '../common/ensure_page.js';
-import { selectCity, readSearchSettings, selectSearchFilters, searchFiltersMatch, type SearchFilters } from './search_filters.js';
-import { SEARCH_STATE_SCRIPT, submitSearchQuery, searchMatchesEvidenceScript, type SearchQueryEvidence } from './search_query.js';
+import { withReadOnlyPage } from './check.js';
+import { BOSS_CHAT_SEARCH_URL, selectCity, readSearchSettings, selectSearchJob, searchFiltersMatch, type SearchFilters } from './search_filters.js';
+import { SEARCH_STATE_SCRIPT, searchCityKey, submitSearchQuery, searchMatchesEvidenceScript, type SearchQueryEvidence } from './search_query.js';
 
-const BOSS_CHAT_SEARCH_URL = 'https://www.zhipin.com/web/chat/search';
 const SEARCH_FRAME_READY_TIMEOUT_MS = 18_000;
 
 export type NormalSearchCandidate = {
@@ -96,10 +96,11 @@ export async function assertNormalSearchPageReadyForPreview(page: Page): Promise
   return frame;
 }
 
-async function runKeywordSearch(frame: Frame, keyword: string, filters?: SearchFilters, submitOnly = false): Promise<SearchQueryEvidence> {
+async function clickSearch(frame: Frame, keyword: string, filters?: SearchFilters, submitOnly = false): Promise<void> {
   const kwLiteral = JSON.stringify(keyword);
-  return submitSearchQuery(frame,keyword,async()=>{
-    await frame.evaluate(`(() => {
+  await frame.evaluate(`(() => {
+      const state = ${SEARCH_STATE_SCRIPT};
+      if (state.loading || state.initializing !== false) throw Error('搜索列表仍在加载，不能提交新查询');
       const inputs = [...document.querySelectorAll('.search-input')].filter(el => el.getClientRects().length);
       if (inputs.length !== 1 || !(inputs[0] instanceof HTMLInputElement)) throw Error('关键词输入框缺失或不唯一');
       const input = inputs[0];
@@ -116,20 +117,48 @@ async function runKeywordSearch(frame: Frame, keyword: string, filters?: SearchF
       if (buttons.length !== 1) throw Error('搜索按钮缺失或不唯一：' + buttons.length);
       if (buttons[0].closest(':disabled, [disabled], [aria-disabled="true"]')) throw Error('搜索按钮不可用');
       buttons[0].click();
-    })()`);
-  },20_000,filters?.city);
+  })()`);
 }
 
-export type SearchControl = {action:'city'|'job'|'keyword'|'submit';value?:string};
+function runKeywordSearch(frame: Frame, keyword: string, filters?: SearchFilters): Promise<SearchQueryEvidence> {
+  return submitSearchQuery(frame, keyword, () => clickSearch(frame, keyword, filters), 20_000, filters?.city);
+}
+
+export type SearchControl =
+  | { action: 'city' | 'job' | 'keyword'; value: string }
+  | { action: 'submit' }
+  | { action: 'check'; expected: SearchFilters & { keyword: string } };
+
+async function checkSearchResults(expected: SearchFilters & { keyword: string }): Promise<string> {
+  return withReadOnlyPage(async page => {
+    if (!isBossChatSearchUrl(page.url())) return 'false';
+    const frames = page.frames().filter(frame => {
+      const url = new URL(frame.url() || 'about:blank');
+      return url.origin === new URL(BOSS_CHAT_SEARCH_URL).origin && url.pathname.replace(/\/+$/, '') === '/web/frame/search';
+    });
+    if (frames.length !== 1) throw Error(`搜索 iframe 缺失或不唯一：count=${frames.length}`);
+    return JSON.stringify(await frames[0]!.evaluate(`(() => {
+      const s = ${SEARCH_STATE_SCRIPT};
+      const keyword = ${JSON.stringify(expected.keyword)};
+      return !s.loading && s.initializing === false && s.params.page === 1 &&
+        s.keyword === keyword && (s.params.keywords ?? '') === keyword &&
+        ${searchFiltersMatch(expected)} && ${expected.city ? '!!s.params.city' : 'true'} &&
+        s.cards.every(card => card.id && card.lid) &&
+        new Set(s.cards.map(card => card.id)).size === s.cards.length &&
+        (s.cards.length > 0 || !!document.querySelector('.empty-tips')?.getClientRects().length) &&
+        JSON.stringify(s.cards) === JSON.stringify(s.rendered);
+    })()`));
+  });
+}
 
 export async function runSearchControl(control:SearchControl,json=false):Promise<string> {
+  if (control.action === 'check') return checkSearchResults(control.expected);
   return withBossSessionPage(async page=>{
-    const frame=await assertNormalSearchPageReadyForPreview(page);
+    let frame=await assertNormalSearchPageReadyForPreview(page);
     const before=await readSearchSettings(frame);
-    let evidence:SearchQueryEvidence|undefined;
-    if(control.action==='city' && control.value) await selectCity(frame,control.value);
+    if(control.action==='city' && control.value) frame=await selectCity(frame,control.value);
     if(control.action==='job') {
-      const selection=await selectSearchFilters(frame,{job:control.value!});
+      const selection=await selectSearchJob(frame,control.value);
       if(selection.status==='needs-confirmation') {
         return JSON.stringify({action:'job',submitted:false,...before,...selection},null,json?undefined:2);
       }
@@ -145,18 +174,13 @@ export async function runSearchControl(control:SearchControl,json=false):Promise
     }
     if(control.action==='submit') {
       if(typeof before.keyword!=='string'||!before.job)throw Error('提交前须确认岗位与关键词输入框');
-      evidence=await runKeywordSearch(frame,before.keyword,{job:before.job},true);
+      await clickSearch(frame,before.keyword,{job:before.job,city:before.city},true);
+      return JSON.stringify({action:'submit',submitted:true,...before},null,json?undefined:2);
     }
     const settings=await readSearchSettings(frame);
-    if(control.action==='city'&&control.value&&settings.city!==control.value ||
+    if(control.action==='city'&&control.value&&searchCityKey(settings.city)!==searchCityKey(control.value) ||
        control.action==='keyword'&&(settings.keyword!==control.value||settings.city!==before.city||settings.job!==before.job)) throw Error('独立设置后的搜索条件核验失败');
-    if(evidence&&!await frame.evaluate(searchMatchesEvidenceScript(evidence)))throw Error('提交后结果发生变化');
-    const candidates=evidence?await readNormalSearchCandidates(frame):undefined;
-    if(evidence&&JSON.stringify(candidates!.map(c=>c.candidateId))!==JSON.stringify(evidence.cards.map(c=>c.id)))throw Error('候选人结果与本次提交不符');
-    if(evidence&&(!await frame.evaluate(searchMatchesEvidenceScript(evidence)) ||
-      !await frame.evaluate(searchFiltersMatch({city:before.city || undefined,job:before.job})) ||
-      settings.city!==before.city || settings.cityCode!==before.cityCode))throw Error('读取结果期间搜索条件变化');
-    const result={action:control.action,submitted:!!evidence,...settings,...(candidates&&{candidates})};
+    const result={action:control.action,submitted:false,...settings};
     return json?JSON.stringify(result):JSON.stringify(result,null,2);
   });
 }
@@ -285,13 +309,14 @@ export async function runNormalSearch(keyword?: string, json = false, filters?: 
   }
   try {
     return await withBossSessionPage(async (page) => {
-      const frame = filters ? await assertNormalSearchPageReadyForPreview(page) : await ensureInNormalSearchPage(page);
+      let frame = filters ? await assertNormalSearchPageReadyForPreview(page) : await ensureInNormalSearchPage(page);
       if (filters) {
-        const selection = await selectSearchFilters(frame, filters);
+        const selection = await selectSearchJob(frame, filters.job);
         if (selection.status === 'needs-confirmation') {
           const settings = await readSearchSettings(frame);
           return JSON.stringify({action:'job',submitted:false,...settings,...selection},null,json?undefined:2);
         }
+        if (filters.city) frame = await selectCity(frame, filters.city);
         filters = {city:filters.city || undefined,job:selection.job};
       }
       let evidence:SearchQueryEvidence|undefined;
@@ -313,7 +338,7 @@ export async function runNormalSearch(keyword?: string, json = false, filters?: 
         keyword: currentKeyword || kw,
         job: currentJob,
       });
-    });
+    }, { ensureMenuList: filters !== undefined });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     throw new Error(`读取常规搜索列表失败：${message}`);

@@ -4,11 +4,11 @@
 
 `collect-sync --data-id <ID> --json` 是本地收集回执提交，不要求当前页面位置，不连接浏览器。仅限已绑定的收集任务：核验本轮同人下载回执及实际文件字节数/SHA256后写入固定岗位账本；运行中的 collect 会话使用 stdin `{"op":"receipt","dataId":"ID"}`。文件、身份或回执不符直接拒绝，不重新下载，不自动切换两种提交方式。
 
-常规搜索按城市 → 岗位 → 关键词 → 搜索按钮执行。城市省略或留空时沿用页面值，不操作城市控件。分步设置用 `boss search --city "城市" --json`（仅指定时）、`boss search --job "完整岗位名" --json`、`boss search --keyword "" --json`（空串清空关键词），核对回执后执行 `boss search --submit --json`。岗位仅按规范化后的完整名称匹配，忽略城市与薪资展示后缀。岗位结果返回页面完整文案。零匹配或多匹配返回 `status=needs-confirmation, submitted=false` 和可选项，本轮任务可在用户确认后继续。空城市或空关键词均允许提交。每次提交只点击一次关键词输入框所属搜索容器内唯一可见、可用的 `.icon-search` 控件，并核验对应响应与实际列表。一体命令可用 `boss search "" --job "完整岗位名" --json`。一体命令中，选岗后复核指定城市。若页面重置城市，恢复该城市后重新核验岗位和城市，核验失败时停止提交。
+常规搜索按岗位 → 城市 → 关键词 → 搜索按钮执行。城市省略或留空时沿用页面值。单独选城和组合搜索只点击一次唯一匹配的城市选项。若点击后原 iframe 或主文档被替换，仅在同源搜索页的唯一 iframe 核对目标城市、城市代码、原岗位名称和 ID，并确认列表就绪。确认后后续操作使用核验到的新 iframe。选项点击前发生导航、离开搜索页或结果无法确认时停止。
 
-推荐页起始检查在主页面只读等待当前挂载的推荐 iframe 显示岗位和列表，最长 18 秒。此时内嵌页面可正常替换。真正切岗前记录前三张候选人卡片的有序 ID 指纹，少于三张时使用实际张数。点击前校验指纹，最多点击一次。随后在当前 iframe 等待目标岗位和非空的新指纹，读取列表时再次校验。前三张 ID 顺序保持不变、列表持续为空或确认期间发生顶层导航时停止。页面守卫在同一文档只安装一次，新文档独立初始化。
+推荐页起始检查在主页面只读等待当前挂载的推荐 iframe 显示岗位和列表，最长 18 秒。切岗前后核对前三张候选人卡片的有序 ID 指纹，少于三张时使用实际张数。目标岗位最多点击一次。点击后允许本站重新加载同源推荐页，仅在当前唯一推荐 iframe 确认目标岗位和非空新指纹，读取列表时再次核对。点击前发生顶层导航、离开推荐页、候选人指纹未更新或结果未确认时停止。
 
-2026-11-09 离线核验：切岗监听器仅以 `changed === page.mainFrame()` 判定顶层导航；进入岗位点击确认阶段后，允许原推荐 iframe 的 framenavigated/framedetached，并允许该次点击响应因上下文销毁而丢失。随后只读确认新 iframe 的目标岗位，不再次点击。回归覆盖点击前 iframe 失效、点击后替换、确认期间顶层导航、目标岗位不符和超时；不能将任意 framenavigated 都视为顶层导航，也不能忽略真实顶层导航。
+切岗和选城的顶层导航以主框架事件判定。点击后丢失浏览器执行上下文时只读确认结果，不再次点击。错误回执记录目标与发生阶段。
 
 沟通页 `chat` 和 `chat-search` 可用与目标关联的 `--data-id` 或 `--info` 区分完全同名者，两者同时提供时必须都匹配。
 
@@ -43,7 +43,7 @@ $env:BOSS_SKILL_DIR = 'C:\Recruitment\workspace\.workbuddy\skills\boss-recruitme
 node .\dist\cli\index.js version-check --json
 ```
 
-本地开发版 CLI 0.6.20-dev-8 配套 Skill 1.0.32，兼容标识为 `2026-10-30-recommend-chat-v1`。独立版本号按配套关系比较。未设置 BOSS_SKILL_DIR 时明确使用当前 CLI 安装附带的 Skill；加载外部 Skill 的 Agent 必须指定外部实际目录，不能以包内版本替代检查。文件缺失、格式错误直接报错，不搜索其他路径。
+本地开发版 CLI 0.6.20-dev-9 配套 Skill 1.0.33，兼容标识为 `2026-10-30-recommend-chat-v1`。独立版本号按配套关系比较。未设置 BOSS_SKILL_DIR 时明确使用当前 CLI 安装附带的 Skill；加载外部 Skill 的 Agent 必须指定外部实际目录，不能以包内版本替代检查。文件缺失、格式错误直接报错，不搜索其他路径。
 
 匹配返回 compatible:true，退出码 0；不匹配返回 compatible:false、requiresConfirmation:true、实际与期望版本、路径及 confirmationToken，退出码 2。所有业务命令（含 login、只读 status/check、附件子进程和 collect）在连接浏览器或写账本前阻止启动。help、version、update、version-check 可用于诊断和修复。
 
@@ -70,14 +70,20 @@ WorkBuddy 执行顺序、每步指令和 2026-10-13 实测注意事项见 [招�
 | `/web/chat/index` | 沟通列表、候选人会话页 | `boss list [--unread] [--chatting] [--json]`、`boss chat <姓名>`、`boss chat [姓名] --index <序号> [--unread]`、`boss chat <姓名> --data-id <会话ID>`、`boss accept-resume <姓名> --data-id <会话ID>`、`boss download-resume <姓名> --data-id <会话ID> [--output-dir <目录>]`、`boss send [--name <姓名> --data-id <会话ID>]`、`boss action` | `list --chatting` 明确选择顶部「沟通中」，`--json` 输出会话行 `data-id` 和当前沟通职位；姓名、序号及联合键命令统一通过昵称搜索，重名暂停，不滚动查找。`accept-resume` 仅点击当前候选人的附件请求卡片并等待附件到达；`download-resume` 要求附件已经收到，打开预览并经 Boss 下载按钮保存原文件。指定目标的 `send` 在发送前后核对会话并确认新消息出现在页面。传统 `send` / `action` 仍要求当前会话已打开。 |
 | `/web/chat/recommend` | 推荐候选人列表 | `boss recommend`、`boss preview <姓名>`、`boss greet <姓名>` | `recommend` 会先检查当前位置，不在该页时直接进入；`preview` / `greet` 要求当前已在该页且列表已加载。 |
 | `/web/chat/aiform` | 深度搜索 / Agent 搜索 | `boss deep-search [--core <要求>] [--bonus <加分项>] [--clear-core] [--clear-bonus] [--match]`、`boss preview <姓名>`、`boss greet <姓名>` | `deep-search` 会先检查当前位置，不在该页时直接进入；默认只输出招聘要求表单、核心要求、加分项、今日剩余匹配次数和按钮状态，不输出候选列表；`--core` / `--bonus` 可重复，并按传入列表同步对应分组（多余行会删除，不足会新增），`--clear-core` / `--clear-bonus` 清空对应分组；只有 `--match` 会消耗今日匹配次数并输出列表顶部最新 20 条；`preview` / `greet` 要求当前已在该页且列表已加载。 |
-| `/web/chat/search` | 常规搜索 | `boss search [关键词]`、`boss preview <姓名>`、`boss greet <姓名> [--check]` | `search` 会先检查当前位置，不在该页时直接进入；带关键词时填入搜索框并回车搜索；`preview` 要求当前已在该页且列表已加载，不支持 `--job`。 |
-| `/web/chat/job/list` | 职位管理列表 | `boss positions`、`boss jd <name>` | 可通过侧栏进入职位管理页后读取。 |
+| `/web/chat/search` | 常规搜索 | `boss search [关键词]`、`boss preview <姓名>`、`boss greet <姓名> [--check]` | 裸 `search` 可进入搜索页读取列表；带关键词的查询填入后点击搜索。独立设置、提交、复核及 `preview` 要求当前位于搜索页。 |
+| `/web/chat/job/list` | 职位管理列表 | `boss positions`、`boss jd <name>` | 需要读取页面时按下方工作台导航进入，再等待职位列表就绪。 |
 
 ## 约定
 
+### 工作台导航
+
+- 已允许跨工作台页的命令共用同一切换逻辑。已在目标页时直接使用当前页；否则在目标标签页的当前视口内，按同源目标路径或精确菜单文案定位唯一可点击的左侧栏项，点击一次并核对主文档地址。窄栏图标可按链接路径匹配；隐藏、禁用、超出视口或被遮挡的入口不点击。切换时不调整窗口尺寸或缩放。
+- 当前视图的入口等待超时，或点击后地址未变化且等待超时，才直接加载目标 URL 一次，stderr 记录起始地址、目标与原因。跳到其他地址或遇到执行错误时直接报错。业务命令继续核验目标视图及表单、列表或 iframe 的就绪状态。
+- 登录入口和要求当前位置的命令按各自前置条件执行。搜索筛选、预览和触达等依赖当前视图的操作不因这套逻辑扩展导航权限。
+
 ### 显式收藏当前简历（2026-10-30，功能扩展）
 
-`boss favorite --candidate-id <当前简历ID> [--check] [--json]` 仅在 `/web/chat/search` 或 `/web/chat/recommend` 已打开的简历中执行。搜索宿主为主文档，推荐宿主为唯一 `recommendFrame`。复用会话锁和页面守护，核对简历两处候选人 ID、唯一右侧收藏按钮的文案、图标和组件状态。状态不一致、身份不符、加载中、控件异常或遮挡时停止。`--check` 仅读取身份、收藏状态和控件坐标，不表示按钮一定可点击；执行时再次在同一页面任务内核验状态，只有未收藏才点击一次，已收藏返回 already-favorited、clicked=false。确认收藏状态在 5000ms 内更新后返回 favorited；错误不重试、不取消收藏、不刷新或导航，不打开／关闭简历、不沟通。仅由 Agent 按用户指令临时调用，不加入任何招聘 SOP。依据离线保存的页面结构实现，隔离模拟测试不代表当前真实页面验收。
+`boss favorite --candidate-id <当前简历ID> [--check] [--json]` 仅在 `/web/chat/search` 或 `/web/chat/recommend` 已打开的简历中执行。搜索宿主为主文档，推荐宿主为唯一 `recommendFrame`。在唯一简历面板内一次匹配侧栏按钮、简历信息区星标和推荐页底部操作栏，要求只有一个受支持的可见控件。核对双候选人 ID、控件所属组件、请求状态、图标与文案。`--check` 仅读取状态和控件坐标。执行时再次核验身份、状态和遮挡，未收藏才点一次，已收藏返回 `already-favorited`。确认收藏状态在 5000ms 内更新后返回 `favorited`。失败时停止，不重试、不取消收藏、不刷新或导航，不打开／关闭简历、不沟通。仅按用户明确指令调用。新增布局依据离线保存的页面代码，并在隔离 Chrome 中验证。
 
 ### 搜索侧栏只读入口（2026-10-29）
 
@@ -104,7 +110,8 @@ WorkBuddy 执行顺序、每步指令和 2026-10-13 实测注意事项见 [招�
 - 推荐选岗按“岗位名称＋城市”比较，忽略薪资后缀；如 `recommend '全栈软件开发工程师 _ 深圳' --ensure-job --json`。下拉搜索只输入岗位名称，读取选项后再比较名称和城市；任何模式出现多项匹配均停止。当前岗位键相同不重复点击；`check --page recommend --job`／`recommend --check-job` 使用同一比较口径，返回的岗位标签仍保留页面原文。
 
 - 推荐列表只读取 `.candidate-card-wrap`，不同时把外层列表项作为候选人；新增 `work`、`education` 数组，`experience` 保留两者合并的文字。字段为空不阻止查看简历。推荐 preview/greet 支持 `--candidate-id`：完整姓名精确匹配，无 ID 重名暂停；提供 ID 时要求联合唯一、该 ID 在列表唯一，且卡片 DOM 和组件姓名/ID 一致。preview 打开后再核对两处简历组件 ID；缺失、不符或重复直接报错，不尝试其他卡片。推荐 greet 只在列表执行，`--check` 不点击；简历覆盖列表时为 false。
-- 常规搜索提交只点击一次，等待该 frame 本次关键词、当前岗位 ID、第1页对应的 geeks.json 响应成功，再比较组件及 DOM 列表的候选人 ID 和查询标识 lid。空关键词查询可匹配请求中省略的 keywords 字段。只有成功响应的空数组且页面同步为空才是零结果。响应超时、接口错误、列表不一致分别报错。裸 `search --json` 仅读取当前列表。
+- 组合搜索按岗位、城市、关键词、搜索执行。城市匹配忽略末尾「市」。带关键词或组合条件的查询点击一次并等本次第 1 页响应，核验关键词、岗位 ID、指定城市代码及列表 ID/lid。只有成功响应的空数组且页面同步为空才是已确认的零结果。
+- `search --submit --json` 只点击一次并回执提交条件。`search --check --job <岗位> --keyword <关键词或空串> [--city <城市或空串>] --json` 只读复核当前条件、加载状态和第 1 页渲染结果，返回布尔值。它核验的是当前页面快照，无法归属历史请求。省略城市条件时不比较城市，显式空串比较未设置城市。
 - `status` 在推荐页输出 `recommendJob`，`searchJob` 为空；常规搜索页使用 `searchJob`。`check --page recommend --job` 比较 `recommendJob`，不是设置岗位。
 
 - 昵称搜索匹配项统一输出 `name`、`uniqueId`、`label`、`info`、`tag`：`info` 直接取组件 `workDesc`（可为公司或院校描述），`tag` 直接取 `exchangeDesc`（交换信息提示），保留原字符串，缺失为null、空字符串仍为空字符串、非字符串时报错。不拆分label推测字段。覆盖chat-search的match/matches、status.chatSearch.matches及失败diagnostics.search[].matches；status无需重搜即可读取当前结果。chat-search及chat --data-id支持可选 --info：仅使用此前已获取并与目标关联的原文，在昵称查询返回后按完整姓名和info精确筛选，不向页面输入公司关键词。筛选后唯一且ID相符才点击；同名同info或群聊歧义仍暂停；零匹配停止，不退回仅姓名。tag仅输出，不支持--tag。当前会话身份一致仍直接复用，不因info再次搜索。

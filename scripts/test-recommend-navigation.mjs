@@ -3,6 +3,7 @@ import { test, mock } from 'node:test';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
 import { PNG } from 'pngjs';
+const recommendUrl = 'https://www.zhipin.com/web/chat/recommend';
 
 mock.module('../dist/browser/index.js', { namedExports: {
   JOB_SEARCH_ACTION_GAP_MS: {min:0,max:0}, JOB_SELECT_ACTION_GAP_MS: {min:0,max:0},
@@ -32,7 +33,8 @@ test('same complete job never clicks or waits, with default, false or true mode'
   assert.equal(await selectRecommendJob(frame, '行政专员【深圳】', true), '行政专员 【深圳】');
   assert.equal(reads, 3);
   let checks = 0;
-  await assert.rejects(selectRecommendJob({page:()=>new EventEmitter(),evaluate:async () => ++checks === 1 ? '当前岗位' : false}, '其他岗位', true), /未找到岗位下拉入口/);
+  const page = Object.assign(new EventEmitter(), {url:()=>recommendUrl});
+  await assert.rejects(selectRecommendJob({page:()=>page,evaluate:async () => ++checks === 1 ? '当前岗位' : false}, '其他岗位', true), /未找到岗位下拉入口/);
   assert.equal(checks, 2);
   const salaryFrame={evaluate:async()=> 'LLM 推理网关 _ 深圳 15-30K'};
   assert.equal(await selectRecommendJob(salaryFrame,'LLM 推理网关 _ 深圳',true),'LLM 推理网关 _ 深圳 15-30K');
@@ -46,7 +48,8 @@ test('same complete job never clicks or waits, with default, false or true mode'
 test('top navigation and recommendation frame detachment stop selection with distinct diagnostics', async () => {
   for (const [event, message] of [['framedetached', /推荐 iframe 已分离/], ['framenavigated', /顶层页面导航/]]) {
     const page = new EventEmitter();
-    const main = {};
+    const main = {url:()=>recommendUrl};
+    page.url = main.url;
     page.mainFrame = () => main;
     let reads = 0;
     const frame = {page: () => page, evaluate: async () => {
@@ -66,15 +69,20 @@ test('job-click frame replacement is confirmed read-only; navigation boundaries 
     {name:'iframe detachment destroys click response',events:['framedetached']},
     {name:'iframe navigation followed by replacement',events:['framenavigated','framedetached']},
     {name:'replacement frame attaches after the element is visible',events:['framedetached'],lateAttachment:true},
-    {name:'top navigation during click',events:['top'],error:/顶层页面导航/},
-    {name:'top navigation during confirmation',events:['framedetached'],confirmNavigation:true,error:/顶层页面导航/},
+    {name:'same-page top navigation during click',events:['top']},
+    {name:'contact flow still stops on same-page top navigation',events:['top'],denyReload:true,error:/顶层页面导航/},
+    {name:'same-page top navigation during confirmation',events:['framedetached'],confirmNavigation:true},
+    {name:'redirect during click',events:['top'],redirect:true,error:/顶层页面导航.*web\/user/},
+    {name:'redirect during confirmation',events:['framedetached'],confirmNavigation:true,redirect:true,error:/顶层页面导航.*web\/user/},
     {name:'iframe navigation before click',before:'framenavigated',error:/推荐 iframe 导航/},
     {name:'iframe detachment before click',before:'framedetached',error:/推荐 iframe 已分离/},
     {name:'replacement job does not match',events:['framedetached'],label:'错误岗位',error:/推荐岗位与目标不符/},
     {name:'confirmation times out',events:['framedetached'],timeout:true,error:/SIM_CONFIRM_TIMEOUT/},
     {name:'unrelated click error',clickError:'SIM_CLICK_FAILURE',error:/SIM_CLICK_FAILURE/},
   ]) await t.test(scenario.name,async()=>{
-    const page=new EventEmitter(),main={},updated={parentFrame:()=>main,evaluate:async()=>scenario.label??'目标岗位'};
+    let url=recommendUrl;
+    const page=new EventEmitter(),main={url:()=>url},updated={parentFrame:()=>main,evaluate:async()=>scenario.label??'目标岗位'};
+    page.url=main.url;
     page.mainFrame=()=>main;
     let reads=0,waits=0,clicks=0,confirmations=0,disposed=0,attachments=0;
     const frame={page:()=>page,evaluate:async()=>{
@@ -85,7 +93,10 @@ test('job-click frame replacement is confirmed read-only; navigation boundaries 
         case 4:return {ok:true,label:'目标岗位',changed:true,beforeFingerprint:'["old-1","old-2","old-3"]'};
         case 5:
           clicks++;
-          for(const event of scenario.events??[])page.emit(event==='top'?'framenavigated':event,event==='top'?main:frame);
+          for(const event of scenario.events??[]){
+            if(event==='top' && scenario.redirect) url='https://www.zhipin.com/web/user/';
+            page.emit(event==='top'?'framenavigated':event,event==='top'?main:frame);
+          }
           throw Error(scenario.clickError??'Execution context was destroyed, most likely because of a navigation.');
         default:throw Error('Unexpected access to original frame after click');
       }
@@ -94,18 +105,21 @@ test('job-click frame replacement is confirmed read-only; navigation boundaries 
     }};
     page.waitForFunction=async()=>{
       confirmations++;
-      if(scenario.confirmNavigation)page.emit('framenavigated',main);
+      if(scenario.confirmNavigation){
+        if(scenario.redirect) url='https://www.zhipin.com/web/user/';
+        page.emit('framenavigated',main);
+      }
       if(scenario.timeout)throw Error('SIM_CONFIRM_TIMEOUT');
       return {asElement:()=>({contentFrame:async()=>++attachments===1&&scenario.lateAttachment?null:updated}),dispose:async()=>{disposed++;}};
     };
-    if(scenario.error)await assert.rejects(selectJob(frame,'目标岗位',true),scenario.error);
+    if(scenario.error)await assert.rejects(selectJob(frame,'目标岗位',true,{allowWorkbenchReload:!scenario.denyReload}),scenario.error);
     else{
       const result=await selectJob(frame,'目标岗位',true);
       assert.equal(result.label,'目标岗位');assert.equal(result.frame,updated);
       assert.equal(attachments, scenario.lateAttachment ? 2 : 1);
     }
     assert.equal(clicks,scenario.before?0:1,'selection must never be replayed');
-    assert.equal(confirmations,scenario.before||scenario.events?.includes('top')||scenario.clickError?0:1);
+    assert.equal(confirmations,scenario.before||((scenario.redirect||scenario.denyReload)&&scenario.events?.includes('top'))||scenario.clickError?0:1);
     assert.equal(disposed,confirmations&&!scenario.timeout?1:0);
     assert.equal(page.listenerCount('framenavigated'),0);
     assert.equal(page.listenerCount('framedetached'),0);
@@ -131,6 +145,7 @@ test('different jobs select once; partial current-job matches only close dropdow
   dropdown.getBoundingClientRect=()=>({width:open?100:0,height:open?100:0});
   const page=new EventEmitter(), main={};
   page.mainFrame=()=>main;
+  page.url=()=>recommendUrl;
   function row(text){const el=new HTMLElement(text);el.querySelector=()=>({textContent:text});el.click=()=>{selected++;label=text;open=false;page.emit('framedetached',frame);};return el;}
   let rows=[row('行政专员助理'),row('行政专员')];
   const context={HTMLElement,HTMLInputElement,Event:class {},getComputedStyle:()=>({display:'block',visibility:'visible'}),document:{
@@ -145,7 +160,7 @@ test('different jobs select once; partial current-job matches only close dropdow
   const iframe={contentDocument:{location:{origin:'https://www.zhipin.com',pathname:'/web/frame/recommend/'},
     querySelectorAll:sel=>sel==='.candidate-card-wrap'?cards():[{textContent:label,getClientRects:()=>[{}]}],querySelector:()=>({})}};
   page.waitForFunction=async script=>{
-    const poll = () => vm.runInNewContext(script,{document:{querySelectorAll:()=>[iframe]},location:iframe.contentDocument.location});
+    const poll = () => vm.runInNewContext(script,{document:{querySelectorAll:()=>[iframe]},location:new URL(recommendUrl)});
     const before = ids;
     assert.equal(poll(),false,'the new job label alone does not confirm new cards');
     ids = [...before.slice(0,3),'new-tail'];

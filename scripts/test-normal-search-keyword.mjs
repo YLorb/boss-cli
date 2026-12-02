@@ -14,19 +14,30 @@ function fixture(rejectInput=false) {
   class Input {
     value='';
     focus() {}
+    getClientRects() { return [{}]; }
+    closest() { return form; }
     dispatchEvent(event) {
-      if(event.type!=='keyup')return;
-      const keyword=this.value;
+      if (event.type === 'input' && rejectInput) this.value='旧词';
+    }
+  }
+  const input=new Input();
+  const button={
+    getClientRects:()=>[{}],
+    closest:()=>null,
+    click() {
+      const keyword=input.value;
       state.params$.keywords=keyword;
       const req={frame:()=>frame,url:()=>`https://www.zhipin.com/wapi/zpitem/web/boss/search/geeks.json?keywords=${encodeURIComponent(keyword)}&jobId=job&page=1`};
       page.emit('request',req);
       page.emit('response',{request:()=>req,ok:()=>true,json:async()=>({code:0,zpData:{geeks:[]}})});
-      if(rejectInput)this.value='旧词';
-    }
-  }
-  const input=new Input();
-  const sandbox={HTMLInputElement:Input,Event:class {constructor(type){this.type=type;}},KeyboardEvent:class {constructor(type){this.type=type;}},
-    document:{querySelector:selector=>selector==='.search-input'?input:selector==='.empty-tips'?{}:null,querySelectorAll:selector=>selector==='.search-container'?[{__vue__:state}]:[]}};
+    },
+  };
+  const form={__vue__:state,querySelectorAll:selector=>selector==='.icon-search'?[button]:[]};
+  const sandbox={HTMLInputElement:Input,Event:class {constructor(type){this.type=type;}},getComputedStyle:()=>({visibility:'visible'}),
+    document:{
+      querySelector:selector=>selector==='.search-input'?input:selector==='.empty-tips'?{}:null,
+      querySelectorAll:selector=>selector==='.search-container'?[form]:selector==='.search-input'?[input]:[],
+    }};
   const waits=[];
   const frame={page:()=>page,url:()=> 'https://www.zhipin.com/web/frame/search',evaluate:async script=>vm.runInNewContext(script,sandbox),
     waitForFunction:async script=>{
@@ -50,6 +61,6 @@ test('keyword wait executes an escaped string predicate and returns the observed
 
 test('rejected keyword input stops before reading candidate results',async()=>{
   const {waits}=fixture(true);
-  await assert.rejects(runNormalSearch('新词',true),/keyword predicate did not match/);
-  assert.deepEqual(waits,[true,false]);
+  await assert.rejects(runNormalSearch('新词',true),/提交前搜索条件变化/);
+  assert.deepEqual(waits,[true]);
 });

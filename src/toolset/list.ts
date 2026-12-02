@@ -289,14 +289,8 @@ export async function runGetCandidateList(
     traceListStep('连接浏览器会话');
     return await withBossSessionPage(async (page) => {
       traceListStep(`浏览器已连接，当前页面：${page.url().split('?')[0]}`);
-      if (opts.chattingOnly) {
-        traceListStep('进入「沟通中」列表');
-        await ensurePage(page, {
-          name: '沟通列表页', targetUrl: BOSS_CHAT_INDEX_URL, matches: isBossChatIndexUrl,
-        });
-        await selectChatCategory(page, 'chatting');
-      }
-      await ensureChatListReady(page, unreadOnly ? 'unread' : 'all');
+      if (opts.chattingOnly) traceListStep('进入「沟通中」列表');
+      await ensureChatListReady(page, unreadOnly ? 'unread' : 'all', opts.chattingOnly ? 'chatting' : undefined);
 
       const items = opts.chattingOnly ? await readAllChattingCandidateItems(page) : await readCandidateItems(page);
 
@@ -333,7 +327,7 @@ export async function runGetCandidateList(
       ]
         .filter(Boolean)
         .join('\n');
-    });
+    }, { ensureMenuList: false });
   } catch (e) {
     if (e instanceof Error) {
       throw e;

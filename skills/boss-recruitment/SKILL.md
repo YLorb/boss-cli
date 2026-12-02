@@ -2,12 +2,12 @@
 name: boss-recruitment
 description: 使用本机 boss-cli 执行 BOSS直聘简历收集、推荐或搜索寻访，按使用者提供的 JD 和标准评估，并在授权范围内沟通、接收简历及维护岗位账本；也用于安装和排查这些流程。
 metadata:
-  version: "1.0.32"
-  updated: "2026-11-11"
+  version: "1.0.33"
+  updated: "2026-11-24"
   language: "zh-CN"
-  cli-version: "0.6.20-dev-8"
+  cli-version: "0.6.20-dev-9"
   cli-compatibility: "2026-10-30-recommend-chat-v1"
-  cli-baseline: "0.6.20-dev-8-working-tree"
+  cli-baseline: "0.6.20-dev-9-working-tree"
 ---
 
 # BOSS 招聘流程
@@ -20,6 +20,7 @@ metadata:
 
 - 首次使用某条业务命令或忘记参数时，先执行 `boss commands <命令名> --json`。启动命令读取 `usage`，正式任务读取 `formalUsage`。参数错误且回执提供 `next.argv` 时，将该数组作为参数传给同一 CLI，查询后按返回规格修正。
 - 使用[简历解析脚本](references/resume-analysis.md)处理已有的 OCR 回执和解析结果。读取 BOSS 页面和候选人信息统一使用公开 CLI。
+- 允许跨工作台页的命令优先点当前视口内唯一可点击的左侧栏入口。入口不可用或点击后地址未变化且超时时，CLI 才加载一次目标 URL，并在 stderr 记录原因。目标页的列表、表单或 iframe 就绪后才执行业务操作。详见[工作台导航](../../docs/boss-url-map.md#工作台导航)。
 
 ## 明确的离线模拟任务
 
@@ -28,6 +29,24 @@ metadata:
 ## Chrome 常驻与启动预检
 
 需要启动或托管 Chrome 时，优先用宿主的后台任务入口运行 `boss browser-session --json`。等待 `ready` 回执并保留宿主任务 ID。同一浏览器后台任务跨招聘轮次复用，单轮结束不停止它。后台任务失败时保存原始回执并暂停页面操作。只有浏览器已启动且首次登录或已确认未登录时，才调用 `boss login --json`，交由用户扫码。
+
+### 拉起与持久化
+
+`browser-session` 是常驻守护进程：先输出一行 `ready`，之后每 5 秒一行 `alive`，直到宿主结束该任务。必须交给宿主的后台任务运行，不能在前台等待退出。
+
+1. 在 CLI 目录下以后台任务运行，`BOSS_TASK_CONFIG` 指向本轮 task.json 的绝对路径：
+
+   ```powershell
+   cd "<cliDir>"
+   $env:BOSS_TASK_CONFIG = "<本轮 task.json 绝对路径>"
+   node dist/cli/index.js browser-session --json
+   ```
+
+2. 判定只有三条：首行为 `"status":"ready"`；`port` 和 `pid` 与 `netstat -ano | findstr 53470` 的结果一致；记下后台任务 ID，作为该浏览器的唯一宿主。
+3. 任务在跑即持续心跳 `alive`；Chrome 被关闭或端点变更时任务以 `Chrome 会话已退出或变更` 退出。此时保存原始回执，确认是需重新拉起还是仅端点无响应，不重跑同一条命令。
+4. 新实例首次 `status --json` 可能各字段为 `null`、`cards=0`（仅空白页），属正常。**`alive` 只证明浏览器可连接，不证明已登录**；登录态以 `preflight` 或 `login --check-login` 的结果为准。
+
+端口、专用配置目录与 profile 的默认值见[环境配置](references/environment.md)，不在此重复，也不作为每轮检查项。不用 `nohup`、`&`、`Start-Process` 或其他非宿主后台机制另起 Chrome。
 
 每轮正式任务先设置 `BOSS_SKILL_DIR` 为实际加载的 Skill 绝对目录，并设置 `BOSS_TASK_CONFIG` 为本轮任务配置的绝对路径，然后执行 `boss preflight --json`。它校验配套版本、任务、permit 和已有浏览器的登录态及页面。返回 `passed` 后使用回执的 `next.argv`（`["task-init","--json"]`）调用同一 CLI；返回 `failed` 时按 `reason.code` 和原始原因停止受影响步骤。首次安装和离线版本诊断使用 `boss version-check --json`。版本不匹配时展示实际版本、期望版本和路径，等待用户明确确认处理方式。正式任务初始化要求配套版本。
 

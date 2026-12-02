@@ -2,7 +2,7 @@ import { access, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { sleepRandom } from '../browser/index.js';
 import { withBossSessionPage } from '../common/boss_session_page.js';
-import { clickBossSidebarMenuToPath } from '../common/boss_sidebar_nav.js';
+import { ensurePage } from '../common/ensure_page.js';
 import { JD_DIR } from '../config.js';
 import type { Frame, Page } from 'puppeteer-core';
 
@@ -436,14 +436,10 @@ export async function runListOpenPositions(
 
   try {
     return await withBossSessionPage(async (page) => {
-      const currentUrl = page.url();
-      if (!isBossChatJobListUrl(currentUrl)) {
-        await clickBossSidebarMenuToPath(page, '职位管理', '/web/chat/job/list');
-        await sleepRandom(settleMin, settleMax);
-      }
-      if (!isBossChatJobListUrl(page.url())) {
-        throw new Error('通过侧边栏“职位管理”进入职位页失败，请确认已登录并可访问 /web/chat/job/list。');
-      }
+      const via = await ensurePage(page, {
+        name: '职位管理页', targetUrl: BOSS_CHAT_JOB_LIST_URL, matches: isBossChatJobListUrl,
+      });
+      if (via !== 'current') await sleepRandom(settleMin, settleMax);
       const ready = await waitForJobRowsReady(page, 16_000);
       await sleepRandom(350, 920);
 
@@ -496,7 +492,7 @@ export async function runListOpenPositions(
       }
       if (deps.json) return JSON.stringify({ name: targetJob.title, path: outPath, markdown, source: 'page' });
       return markdown;
-    });
+    }, { ensureMenuList: false });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error(`[boss-cli] list_open_positions error: ${message}`);
