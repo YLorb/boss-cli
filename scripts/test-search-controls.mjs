@@ -260,13 +260,65 @@ test('missing search button exposes the failure without submitting', async () =>
   assert.deepEqual(events, []);
 });
 
+test('opens AI deep search only after a single unobstructed click and a verified destination', async t => {
+  const origin = 'https://www.zhipin.com';
+  const searchUrl = `${origin}/web/chat/search`;
+  const targetUrl = `${origin}/web/chat/aiform`;
+  for (const scenario of [
+    { name: 'top document', clicks: [[20, 25]] },
+    { name: 'search iframe', inFrame: true, clicks: [[121, 77]] },
+    { name: 'duplicate entry', duplicate: true, clicks: [], error: /缺失或不唯一/ },
+    { name: 'obstructed entry', blocked: true, clicks: [], error: /被遮挡/ },
+    { name: 'wrong source', source: targetUrl, clicks: [], error: /要求当前位于常规搜索页/ },
+    { name: 'wrong destination', destination: `${origin}/web/chat/index`, clicks: [[20, 25]], error: /非预期页面/ },
+    { name: 'no navigation', destination: searchUrl, clicks: [[20, 25]], error: /未能确认页面切换/ },
+  ]) await t.test(scenario.name, async () => {
+    let location = new URL(scenario.source ?? searchUrl);
+    const clicks = [];
+    const inner = { location: new URL(`${origin}/web/frame/search/`) };
+    const host = {
+      contentDocument: inner, clientLeft: 1, clientTop: 2,
+      getBoundingClientRect: () => ({ left: 100, top: 50 }),
+    };
+    const document = {
+      querySelectorAll: selector => selector === 'body *' ? topLabels : [host],
+      elementFromPoint: () => scenario.inFrame ? host : scenario.blocked ? null : label,
+    };
+    const label = {
+      textContent: 'AI 深度搜索', children: [], ownerDocument: scenario.inFrame ? inner : document,
+      checkVisibility: () => true, closest: selector => selector.startsWith('button') ? label : null,
+      contains: node => node === label,
+      getBoundingClientRect: () => ({ left: 10, top: 10, width: 20, height: 30 }),
+    };
+    const topLabels = scenario.inFrame ? [] : scenario.duplicate ? [label, { ...label }] : [label];
+    inner.querySelectorAll = () => scenario.inFrame ? [label] : [];
+    inner.elementFromPoint = () => label;
+    const evaluate = script => vm.runInNewContext(script, { location, document });
+    activePage = {
+      evaluate, url: () => location.href,
+      mouse: { click: (x, y) => { clicks.push([x, y]); location = new URL(scenario.destination ?? targetUrl); } },
+      waitForFunction: script => {
+        if (!evaluate(script)) throw Error('timeout');
+        return { dispose() {} };
+      },
+    };
+    const opening = runSearchControl({ action: 'open-ai-deep-search' }, true);
+    if (scenario.error) await assert.rejects(opening, scenario.error);
+    else assert.deepEqual(JSON.parse(await opening), {
+      action: 'open-ai-deep-search', status: 'opened', clicked: true, fromUrl: searchUrl, url: targetUrl,
+    });
+    assert.deepEqual(clicks, scenario.clicks);
+  });
+});
+
 test('formal search allows empty values in split and combined forms', () => {
   for (const args of [
     ['--city', ''], ['--keyword', ''], ['--job', '后训练平台'],
     ['', '--job', '后训练平台'], ['--city', '', '--job', '后训练平台'],
-    ['关键词', '--job', '后训练平台'], ['--submit'],
+    ['关键词', '--job', '后训练平台'], ['--submit'], ['--open-ai-deep-search'],
     ['--check', '--job', '后训练平台', '--keyword', '', '--city', ''],
   ]) assert.doesNotThrow(() => assertFormalCommand(['search', ...args, '--json']));
   assert.throws(() => assertFormalCommand(['search', '--job', '', '--json']));
   assert.throws(() => assertFormalCommand(['search', '--check', '--submit', '--job', '后训练平台', '--keyword', '', '--json']));
+  assert.throws(() => assertFormalCommand(['search', '--open-ai-deep-search', '--submit', '--json']));
 });

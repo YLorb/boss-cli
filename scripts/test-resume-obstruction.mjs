@@ -10,7 +10,7 @@ function fixture(position = 'fixed', { hidden = false, behind = false, overflow 
     getBoundingClientRect: () => ({ x: 0, y: 0 }),
   };
   const node = {
-    tagName: 'DIV', className: '', contains: () => false,
+    tagName: 'DIV', className: '', contains: () => false, closest: () => null,
     getBoundingClientRect: () => ({ x: 0, y: 0, width, height,
       left: 0, right: width, top: 0, bottom: height }),
   };

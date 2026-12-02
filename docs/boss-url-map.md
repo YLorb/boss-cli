@@ -70,8 +70,14 @@ WorkBuddy 执行顺序、每步指令和 2026-10-13 实测注意事项见 [招�
 | `/web/chat/index` | 沟通列表、候选人会话页 | `boss list [--unread] [--chatting] [--json]`、`boss chat <姓名>`、`boss chat [姓名] --index <序号> [--unread]`、`boss chat <姓名> --data-id <会话ID>`、`boss accept-resume <姓名> --data-id <会话ID>`、`boss download-resume <姓名> --data-id <会话ID> [--output-dir <目录>]`、`boss send [--name <姓名> --data-id <会话ID>]`、`boss action` | `list --chatting` 明确选择顶部「沟通中」，`--json` 输出会话行 `data-id` 和当前沟通职位；姓名、序号及联合键命令统一通过昵称搜索，重名暂停，不滚动查找。`accept-resume` 仅点击当前候选人的附件请求卡片并等待附件到达；`download-resume` 要求附件已经收到，打开预览并经 Boss 下载按钮保存原文件。指定目标的 `send` 在发送前后核对会话并确认新消息出现在页面。传统 `send` / `action` 仍要求当前会话已打开。 |
 | `/web/chat/recommend` | 推荐候选人列表 | `boss recommend`、`boss preview <姓名>`、`boss greet <姓名>` | `recommend` 会先检查当前位置，不在该页时直接进入；`preview` / `greet` 要求当前已在该页且列表已加载。 |
 | `/web/chat/aiform` | 深度搜索 / Agent 搜索 | `boss deep-search [--core <要求>] [--bonus <加分项>] [--clear-core] [--clear-bonus] [--match]`、`boss preview <姓名>`、`boss greet <姓名>` | `deep-search` 会先检查当前位置，不在该页时直接进入；默认只输出招聘要求表单、核心要求、加分项、今日剩余匹配次数和按钮状态，不输出候选列表；`--core` / `--bonus` 可重复，并按传入列表同步对应分组（多余行会删除，不足会新增），`--clear-core` / `--clear-bonus` 清空对应分组；只有 `--match` 会消耗今日匹配次数并输出列表顶部最新 20 条；`preview` / `greet` 要求当前已在该页且列表已加载。 |
-| `/web/chat/search` | 常规搜索 | `boss search [关键词]`、`boss preview <姓名>`、`boss greet <姓名> [--check]` | 裸 `search` 可进入搜索页读取列表；带关键词的查询填入后点击搜索。独立设置、提交、复核及 `preview` 要求当前位于搜索页。 |
+| `/web/chat/search` | 常规搜索 | `boss search [关键词]`、`boss search --open-ai-deep-search --json`、`boss preview <姓名>`、`boss greet <姓名> [--check]` | 裸 `search` 可进入搜索页读取列表；带关键词的查询填入后点击搜索。独立设置、提交、复核、打开 AI 深度搜索及 `preview` 要求当前位于搜索页。 |
 | `/web/chat/job/list` | 职位管理列表 | `boss positions`、`boss jd <name>` | 需要读取页面时按下方工作台导航进入，再等待职位列表就绪。 |
+
+在当前 `/web/chat/aiform` 执行 `boss deep-search --list-jobs --json` 可展开并读取岗位下拉列表，回执保留岗位全名、城市、完整页面标签和选中状态，列表保持展开。`boss deep-search --job <岗位全名> [--city <城市>] --json` 先读同一列表，再按完整岗位名称及指定城市唯一匹配，忽略薪资和区县。省略城市时同名岗位须唯一；零条或多条都停止选岗。点击岗位前重新核对列表，选中后核对页面标签。
+
+在当前深度搜索页，`boss deep-search --list-candidates --json` 只读已经加载的候选列表，最多返回前 20 条，保留匹配额度。
+
+深度搜索的「简历详情」嵌在结果区。`boss preview <显示姓名> --open-only --json` 要求显示姓名精确且唯一，打开并核对内嵌 `c-resume` iframe 已渲染后保持展开。普通 `preview` 对同一 iframe 截图，截图失败时保留查看器。`status` 和 `check --overlay online-resume` 识别该内嵌查看器。`boss back --if-open --json` 点击查看器右上角唯一可操作的 X，并核对已关闭且仍在同一深度搜索页。
 
 ## 约定
 
@@ -80,6 +86,7 @@ WorkBuddy 执行顺序、每步指令和 2026-10-13 实测注意事项见 [招�
 - 已允许跨工作台页的命令共用同一切换逻辑。已在目标页时直接使用当前页；否则在目标标签页的当前视口内，按同源目标路径或精确菜单文案定位唯一可点击的左侧栏项，点击一次并核对主文档地址。窄栏图标可按链接路径匹配；隐藏、禁用、超出视口或被遮挡的入口不点击。切换时不调整窗口尺寸或缩放。
 - 当前视图的入口等待超时，或点击后地址未变化且等待超时，才直接加载目标 URL 一次，stderr 记录起始地址、目标与原因。跳到其他地址或遇到执行错误时直接报错。业务命令继续核验目标视图及表单、列表或 iframe 的就绪状态。
 - 登录入口和要求当前位置的命令按各自前置条件执行。搜索筛选、预览和触达等依赖当前视图的操作不因这套逻辑扩展导航权限。
+- `boss search --open-ai-deep-search --json` 从当前 `/web/chat/search` 点击唯一可见、可用的「AI深度搜索」，核对当前标签页到达同源 `/web/chat/aiform` 后返回 `status=opened`。此命令只打开入口。目标未确认时直接报错。
 
 ### 显式收藏当前简历（2026-10-30，功能扩展）
 

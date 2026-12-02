@@ -1,6 +1,7 @@
 import type { Page } from 'puppeteer-core';
 import { withBossSessionPage } from '../common/boss_session_page.js';
 import { C_RESUME_IFRAME_SELECTOR, closeCResumePanel } from '../common/c_resume_capture.js';
+import { closeDeepSearchResume, hasDeepSearchResume } from './deep-search-resume.js';
 
 function bossPath(url: string): string {
   const parsed = new URL(url);
@@ -52,6 +53,9 @@ export async function backToPreviousPage(page: Page, expectedUrl: string) {
 }
 
 export async function hasOnlineResumePanel(page: Page): Promise<boolean> {
+  if (new URL(page.url()).pathname.replace(/\/+$/, '') === '/web/chat/aiform') {
+    return hasDeepSearchResume(page);
+  }
   for (const frame of page.frames()) {
     const visible = await frame.evaluate(`(() => Array.from(document.querySelectorAll(${JSON.stringify(C_RESUME_IFRAME_SELECTOR)})).some(el => {
       const r = el.getBoundingClientRect(), s = getComputedStyle(el);
@@ -81,6 +85,10 @@ export async function backFromOnlineResume(page: Page, check: boolean) {
   }
   if (!LIST_PATHS.has(path)) throw new Error(`当前不是已知列表或在线简历页面，不执行回退：${beforeUrl}`);
   if (await hasOnlineResumePanel(page)) {
+    if (path === '/web/chat/aiform') {
+      await closeDeepSearchResume(page);
+      return { action: 'close-inline-resume', beforeUrl, url: page.url() };
+    }
     await closeCResumePanel(page);
     if (await hasOnlineResumePanel(page)) throw new Error('关闭在线简历失败：弹层仍可见；不执行历史回退');
     if (page.url() !== beforeUrl) throw new Error(`关闭在线简历时页面意外导航：${page.url()}`);

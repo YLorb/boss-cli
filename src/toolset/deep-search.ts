@@ -1,14 +1,14 @@
 import process from 'node:process';
 import type { Page } from 'puppeteer-core';
 import {
-  JOB_SEARCH_ACTION_GAP_MS,
   JOB_SELECT_ACTION_GAP_MS,
-  RESUME_PREVIEW_OPEN_GAP_MS,
   selectAllModifierKey,
   sleepRandom,
 } from '../browser/index.js';
 import { withBossSessionPage } from '../common/boss_session_page.js';
 import { ensurePage } from '../common/ensure_page.js';
+import { withReadOnlyPage } from './check.js';
+import { searchCityKey } from './search_query.js';
 
 const BOSS_CHAT_AI_FORM_URL = 'https://www.zhipin.com/web/chat/aiform';
 
@@ -33,6 +33,9 @@ export type DeepSearchGeekItem = {
 export type BossSearchOptions = {
   json?: boolean;
   jobKeyword?: string;
+  jobCity?: string;
+  listJobs?: boolean;
+  listCandidates?: boolean;
   coreRequirements?: string[];
   bonusRequirements?: string[];
   match?: boolean;
@@ -1213,134 +1216,93 @@ async function readSearchFormSnapshot(page: Page): Promise<SearchFormSnapshot> {
   })()`)) as SearchFormSnapshot;
 }
 
-async function waitForAiFormJobDropdownReady(page: Page): Promise<void> {
-  await page.waitForFunction(
-    `(() => {
-      const input = Array.from(
-        document.querySelectorAll(
-          ".ui-dropmenu-list input[type='text'], .ui-dropmenu-list input, .job-dropmenu-options .chat-job-search, .job-dropmenu-popover .chat-job-search, .top-chat-search .chat-job-search, input.chat-job-search",
-        ),
-      ).find((el) => {
-        if (!(el instanceof HTMLInputElement)) return false;
-        const rect = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
-        return rect.width > 0 && rect.height > 0 && style.display !== "none" && style.visibility !== "hidden";
-      });
-      return !!input;
-    })()`,
-    { timeout: 8_000 },
-  );
+type AiFormJob = { name: string; city: string; label: string; active: boolean };
+
+const AI_FORM_JOB_MENU_SCRIPT = `
+  if (location.origin + location.pathname.replace(/\\/+$/, '') !== ${JSON.stringify(BOSS_CHAT_AI_FORM_URL)}) {
+    throw Error('当前不在深度搜索页：' + location.href);
+  }
+  const norm = value => (value ?? '').replace(/\\s+/g, ' ').trim();
+  const visible = element => element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const menus = [...document.querySelectorAll('.job-dropmenu-list')].filter(visible);
+  if (menus.length > 1) throw Error('深度搜索岗位下拉列表不唯一：' + menus.length);
+  const menu = menus[0];
+  const rows = menu ? [...menu.querySelectorAll('.job-dropmenu-item')].filter(visible) : [];
+  const describe = row => {
+    const label = norm(row.querySelector('.job-option-text')?.textContent);
+    const parts = label.split(/\\s+·\\s+/);
+    const name = parts[0];
+    const city = parts[1]?.split('·')[0]?.trim();
+    if (parts.length < 3 || !name || !city) throw Error('无法读取深度搜索岗位和城市：' + label);
+    return { name, city, label, active: row.classList.contains('active') };
+  };
+  const trigger = () => {
+    const triggers = [...document.querySelectorAll('.job-dropmenu-select')].filter(visible);
+    if (triggers.length !== 1) throw Error('深度搜索岗位下拉入口缺失或不唯一：' + triggers.length);
+    const button = triggers[0];
+    if (button.closest(':disabled, [disabled], [aria-disabled="true"], [inert]')) {
+      throw Error('深度搜索岗位下拉入口不可用');
+    }
+    return button;
+  };
+`;
+
+async function readAiFormJobs(page: Page): Promise<AiFormJob[]> {
+  await page.evaluate(`(() => {
+    ${AI_FORM_JOB_MENU_SCRIPT}
+    if (!menu) trigger().click();
+  })()`);
+  try {
+    const handle = await page.waitForFunction(`(() => {
+      ${AI_FORM_JOB_MENU_SCRIPT}
+      return rows.length ? rows.map(describe) : false;
+    })()`, { timeout: 8_000 });
+    try {
+      return await handle.jsonValue() as AiFormJob[];
+    } finally {
+      await handle.dispose();
+    }
+  } catch (cause) {
+    throw new Error(`无法读取深度搜索岗位下拉选项：${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+  }
 }
 
-async function waitForAiFormJobSearchResults(page: Page, keyword: string): Promise<void> {
-  await page.waitForFunction(
-    `((kw) => {
-      const norm = (v) => (v ?? "").replace(/\\s+/g, "").trim().toLowerCase();
-      const rows = Array.from(
-        document.querySelectorAll(
-          ".job-dropmenu-list .job-dropmenu-item, .job-dropmenu-options .job-list .job-item, .job-dropmenu-popover .job-list .job-item, .job-dropmenu-options .job-item",
-        ),
-      );
-      if (rows.length === 0) return false;
-      return rows.some((el) => {
-        const label = norm(el.querySelector(".job-option-text, .label")?.textContent || el.textContent || "");
-        return label.includes(norm(kw));
-      });
-    })`,
-    { timeout: 10_000 },
-    keyword,
-  );
-}
-
-async function waitForAiFormJobSelected(page: Page, expectedLabel: string): Promise<void> {
-  await page.waitForFunction(
-    `((label) => {
-      const norm = (v) => (v ?? "").replace(/\\s+/g, " ").trim();
-      const selected = norm(document.querySelector(".job-dropmenu-select .job-main-text")?.textContent);
-      return !!selected && selected === label;
-    })`,
-    { timeout: 10_000 },
-    expectedLabel,
-  );
+export async function selectAiFormJob(page: Page, name: string, city?: string): Promise<string> {
+  const jobs = await readAiFormJobs(page);
+  const titleKey = (title: string) => title.replace(/\s+/g, '').toLowerCase();
+  const byName = jobs.filter(job => titleKey(job.name) === titleKey(name));
+  const matches = city ? byName.filter(job => searchCityKey(job.city) === searchCityKey(city)) : byName;
+  if (matches.length !== 1) {
+    const target = [name, city].filter(Boolean).join(' · ');
+    const options = byName.map(job => job.label).join(' / ');
+    throw Error(`深度搜索岗位「${target}」匹配到 ${matches.length} 项${options ? '；同名岗位：' + options : ''}`);
+  }
+  const job = matches[0]!;
+  await page.evaluate(`(() => {
+    ${AI_FORM_JOB_MENU_SCRIPT}
+    const job = ${JSON.stringify(job)};
+    if (JSON.stringify(rows.map(describe)) !== ${JSON.stringify(JSON.stringify(jobs))}) {
+      throw Error('点击前深度搜索岗位列表已变化：' + job.label);
+    }
+    const row = rows[${jobs.indexOf(job)}];
+    if (job.active) {
+      trigger().click();
+      return;
+    }
+    if (row.closest(':disabled, [disabled], [aria-disabled="true"], [inert]')) {
+      throw Error('深度搜索岗位不可选：' + job.label);
+    }
+    row.scrollIntoView({ block: 'nearest' });
+    row.click();
+  })()`);
+  const confirmed = await page.waitForFunction(`(() => {
+    ${AI_FORM_JOB_MENU_SCRIPT}
+    const selected = document.querySelector('.job-dropmenu-select .job-main-text');
+    return !menu && norm(selected?.textContent) === ${JSON.stringify(job.label)};
+  })()`, { timeout: 10_000 });
+  await confirmed.dispose();
   await ensureInDeepSearchPage(page);
-}
-
-export async function selectAiFormJob(page: Page, keyword: string): Promise<string> {
-  const kw = keyword.trim();
-  if (!kw) {
-    throw new Error('岗位关键字不能为空。');
-  }
-  const kwLiteral = JSON.stringify(kw);
-
-  const opened = (await page.evaluate(`(() => {
-    const host = document.querySelector(".job-dropmenu-select");
-    if (!(host instanceof HTMLElement)) return false;
-    host.scrollIntoView({ block: "center", inline: "nearest" });
-    host.click();
-    return true;
-  })()`)) as boolean;
-  if (!opened) {
-    throw new Error('未找到深度搜索页岗位下拉（.job-dropmenu-select）。');
-  }
-  await sleepRandom(JOB_SELECT_ACTION_GAP_MS.min, JOB_SELECT_ACTION_GAP_MS.max);
-  await waitForAiFormJobDropdownReady(page);
-
-  const searched = (await page.evaluate(`(() => {
-    const kw = ${kwLiteral};
-    const inputs = Array.from(
-      document.querySelectorAll(
-        ".ui-dropmenu-list input[type='text'], .ui-dropmenu-list input, .job-dropmenu-options .chat-job-search, .job-dropmenu-popover .chat-job-search, .top-chat-search .chat-job-search, input.chat-job-search",
-      ),
-    );
-    const input = inputs.find((el) => {
-      if (!(el instanceof HTMLInputElement)) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    });
-    if (!input) return false;
-    input.focus();
-    input.value = kw;
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    return true;
-  })()`)) as boolean;
-  if (searched) {
-    await sleepRandom(JOB_SEARCH_ACTION_GAP_MS.min, JOB_SEARCH_ACTION_GAP_MS.max);
-    await waitForAiFormJobSearchResults(page, kw);
-  }
-
-  const picked = (await page.evaluate(`(() => {
-    const kw = ${kwLiteral};
-    const norm = (v) => (v ?? "").replace(/\\s+/g, "").trim().toLowerCase();
-    const rows = Array.from(
-      document.querySelectorAll(
-        ".job-dropmenu-list .job-dropmenu-item, .job-dropmenu-options .job-list .job-item, .job-dropmenu-popover .job-list .job-item, .job-dropmenu-options .job-item",
-      ),
-    );
-    if (rows.length === 0) return { ok: false, reason: "empty" };
-    const target = rows.find((el) => {
-      const label = norm(
-        el.querySelector(".job-option-text, .label")?.textContent || el.textContent || "",
-      );
-      return label.includes(norm(kw));
-    });
-    if (!(target instanceof HTMLElement)) return { ok: false, reason: "not_found" };
-    const label = (
-      target.querySelector(".job-option-text, .label")?.textContent ?? target.textContent ?? ""
-    )
-      .replace(/\\s+/g, " ")
-      .trim();
-    target.scrollIntoView({ block: "center", inline: "nearest" });
-    target.click();
-    return { ok: true, label };
-  })()`)) as { ok: boolean; label?: string; reason?: string };
-  if (!picked.ok) {
-    throw new Error(`未找到匹配岗位「${kw}」。`);
-  }
-  const label = picked.label ?? kw;
-  await sleepRandom(JOB_SELECT_ACTION_GAP_MS.min, JOB_SELECT_ACTION_GAP_MS.max);
-  await waitForAiFormJobSelected(page, label);
-  return label;
+  return job.label;
 }
 
 /** 深度搜索页当前选中的岗位文案（无则「默认」） */
@@ -1351,74 +1313,6 @@ export async function readAiFormSelectedJobLabel(page: Page): Promise<string> {
       .trim();
     return t.length > 0 ? t : "默认";
   })()`)) as string;
-}
-
-/**
- * 在深度搜索（aiform）主文档中按姓名打开在线简历预览（与 {@link clickGreetDeepSearch} 同一卡片集合，排除「继续沟通」）。
- */
-export async function openDeepSearchResumePreview(page: Page, target: string): Promise<boolean> {
-  const raw = target.trim();
-  const targetLiteral = JSON.stringify(raw);
-  const opened = (await page.evaluate(`(() => {
-    const raw = ${targetLiteral};
-    const norm = (v) => (v ?? "").replace(/\\s+/g, " ").trim();
-    const allCards = Array.from(
-      document.querySelectorAll(".geeks-box .geek-card-item, .geek-card-list .geek-card-item"),
-    );
-    if (allCards.length === 0) return false;
-    const cards = allCards.filter((item) => {
-      const chatLabel = norm(item.querySelector(".geek-chat")?.textContent);
-      return !chatLabel.includes("继续沟通");
-    });
-    if (cards.length === 0) return false;
-    const targetCard =
-      cards.find((item) => {
-        const name = norm(item.querySelector(".geek-name")?.textContent);
-        return name === raw || name.includes(raw);
-      }) ?? null;
-    if (!targetCard) return false;
-
-    function tryOpen(el) {
-      if (!(el instanceof HTMLElement)) return false;
-      if (el.classList.contains("disabled")) return false;
-      const st = window.getComputedStyle(el);
-      if (st.pointerEvents === "none" || Number(st.opacity) < 0.3) return false;
-      el.scrollIntoView({ block: "center", inline: "nearest" });
-      el.click();
-      return true;
-    }
-
-    const nameEl = targetCard.querySelector(".geek-name");
-    if (nameEl instanceof HTMLElement) {
-      nameEl.scrollIntoView({ block: "center", inline: "nearest" });
-      nameEl.click();
-      return true;
-    }
-
-    const resumeOnline = targetCard.querySelector("a.resume-btn-online");
-    if (tryOpen(resumeOnline)) return true;
-    const hrefResume = targetCard.querySelector('a[href*="c-resume"], a[href*="frame/c-resume"]');
-    if (tryOpen(hrefResume)) return true;
-
-    const links = Array.from(targetCard.querySelectorAll("a, button, .btn")).filter((node) => {
-      const t = norm(node.textContent);
-      return /在线简历|查看简历|简历预览|预览/.test(t);
-    });
-    if (links.length > 0 && tryOpen(links[0])) return true;
-
-    const geekInfo = targetCard.querySelector(".geek-info, .geek-card-main, .card-content");
-    if (geekInfo instanceof HTMLElement) {
-      geekInfo.scrollIntoView({ block: "center", inline: "nearest" });
-      geekInfo.click();
-      return true;
-    }
-
-    return false;
-  })()`)) as boolean;
-  if (opened) {
-    await sleepRandom(RESUME_PREVIEW_OPEN_GAP_MS.min, RESUME_PREVIEW_OPEN_GAP_MS.max);
-  }
-  return opened;
 }
 
 export async function readDeepSearchGeekList(page: Page): Promise<DeepSearchGeekItem[]> {
@@ -1685,6 +1579,17 @@ export async function runBossSearchSet(opts: {
 }
 
 export async function runBossSearch(opts: BossSearchOptions = {}): Promise<string> {
+  if (opts.listCandidates) return withReadOnlyPage(async page => {
+    const url = page.url();
+    await ensureInDeepSearchPage(page);
+    const form = await readSearchFormSnapshot(page);
+    const candidates = (await readDeepSearchGeekList(page)).slice(0, 20);
+    if (page.url() !== url || await readAiFormSelectedJobLabel(page) !== form.selectedJob) {
+      throw new Error('读取候选列表期间深度搜索页面或岗位已变化');
+    }
+    return opts.json ? JSON.stringify({ matched: false, form, candidates }) :
+      renderDeepSearchOutput(form, candidates, '深度搜索：只读当前结果。', '当前候选列表（最多20条）');
+  });
   const jobKeyword = opts.jobKeyword?.trim();
   const coreReq = opts.coreRequirements;
   const bonusReq = opts.bonusRequirements;
@@ -1693,10 +1598,16 @@ export async function runBossSearch(opts: BossSearchOptions = {}): Promise<strin
 
   try {
     return await withBossSessionPage(async (page) => {
+      if (opts.listJobs) {
+        await ensureInDeepSearchPage(page);
+        const jobs = await readAiFormJobs(page);
+        if (opts.json) return JSON.stringify({ jobs });
+        return jobs.map(job => `${job.active ? '当前  ' : ''}${job.label}`).join('\n');
+      }
       await ensureDeepSearchPageReady(page);
 
       if (jobKeyword) {
-        await selectAiFormJob(page, jobKeyword);
+        await selectAiFormJob(page, jobKeyword, opts.jobCity);
         await ensureInDeepSearchPage(page);
       }
 

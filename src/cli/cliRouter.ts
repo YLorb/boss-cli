@@ -159,6 +159,9 @@ function splitRequirementArg(value: string): string[] {
 
 function parseDeepSearchArgs(argv: string[]): {
   jobKeyword?: string;
+  jobCity?: string;
+  listJobs?: boolean;
+  listCandidates?: boolean;
   coreRequirements?: string[];
   bonusRequirements?: string[];
   match: boolean;
@@ -167,6 +170,7 @@ function parseDeepSearchArgs(argv: string[]): {
   const coreRequirements: string[] = [];
   const bonusRequirements: string[] = [];
   let jobKeyword = '';
+  let jobCity: string | undefined;
   let match = false;
   let coreSpecified = false;
   let bonusSpecified = false;
@@ -181,6 +185,14 @@ function parseDeepSearchArgs(argv: string[]): {
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
+    if (arg === '--list-jobs') {
+      if (argv.length !== 1) die('deep-search --list-jobs 须独立使用，可带 --json');
+      return { listJobs: true, match: false };
+    }
+    if (arg === '--list-candidates') {
+      if (argv.length !== 1) die('deep-search --list-candidates 须独立使用，可带 --json');
+      return { listCandidates: true, match: false };
+    }
     if (arg === '--match') {
       match = true;
       continue;
@@ -203,6 +215,17 @@ function parseDeepSearchArgs(argv: string[]): {
     }
     if (arg.startsWith('--job=')) {
       jobKeyword = arg.slice('--job='.length).trim();
+      continue;
+    }
+    if (arg === '--city' || arg.startsWith('--city=')) {
+      if (jobCity !== undefined) die('deep-search --city 不能重复');
+      if (arg === '--city') {
+        const read = readValue(i, arg);
+        jobCity = read.value.trim();
+        i = read.nextIndex;
+      } else {
+        jobCity = arg.slice('--city='.length).trim();
+      }
       continue;
     }
     if (arg === '--core' || arg === '-c') {
@@ -240,9 +263,11 @@ function parseDeepSearchArgs(argv: string[]): {
   } else if (jobKeyword && positional.length > 0) {
     die('❌ deep-search 已提供 --job 时，不再支持额外的位置参数');
   }
+  if (jobCity !== undefined && (!jobCity || !jobKeyword)) die('deep-search --city 需要非空城市及岗位全名');
 
   return {
     jobKeyword: jobKeyword || undefined,
+    ...(jobCity !== undefined ? { jobCity } : {}),
     coreRequirements: coreSpecified ? coreRequirements : undefined,
     bonusRequirements: bonusSpecified ? bonusRequirements : undefined,
     match,
@@ -728,9 +753,14 @@ async function executeCommandBody(argv: string[]): Promise<string> {
   if (cmd === 'search-more') return runSearchMore(parseSearchMoreArgs(tail), json);
 
   if (cmd === 'search') {
-    const { rest, opts, flags } = parseOpts(tail,new Set(['submit','check']));
-    if ([...flags].some(f=>!['submit','check'].includes(f)) || Object.keys(opts).some(key=>!['city','job','keyword'].includes(key))) {
+    const searchFlags = new Set(['submit', 'check', 'open-ai-deep-search']);
+    const { rest, opts, flags } = parseOpts(tail, searchFlags);
+    if ([...flags].some(f => !searchFlags.has(f)) || Object.keys(opts).some(key=>!['city','job','keyword'].includes(key))) {
       die('❌ 搜索参数无效。用法见 boss commands search --json');
+    }
+    if (flags.has('open-ai-deep-search')) {
+      if (tail.length !== 1) die('search --open-ai-deep-search 须独立使用，可带 --json');
+      return implSearchControl({ action: 'open-ai-deep-search' }, json);
     }
     const keyword = rest.join(' ').trim();
     if (flags.has('check')) {

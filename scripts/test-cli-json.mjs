@@ -3,12 +3,17 @@ import { test, mock } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, writeFile, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
+import vm from 'node:vm';
 import { splitJsonFlag } from '../dist/cli/output.js';
 
 const calls = [];
+let readOnlyPage;
 mock.module('../dist/toolset/search-sidebar.js',{namedExports:{runSearchSidebar:async()=>{calls.push({name:'runSearchSidebar',args:[]});return JSON.stringify({readOnly:true,guarded:true});}}});
 mock.module('../dist/toolset/contact-notice.js',{namedExports:{dismissContactNotice:async(...args)=>{calls.push({name:'dismissContactNotice',args});return JSON.stringify({status:'contact-notice-dismissed'});}}});
-mock.module('../dist/toolset/check.js',{namedExports:{runCheck:async (...args)=>{calls.push({name:'runCheck',args});return 'true';},runStatus:async()=>'{"pageType":"chat"}',withReadOnlyPage:async()=>{throw Error('unexpected browser access');}}});
+mock.module('../dist/toolset/check.js',{namedExports:{runCheck:async (...args)=>{calls.push({name:'runCheck',args});return 'true';},runStatus:async()=>'{"pageType":"chat"}',withReadOnlyPage:async callback=>{
+  assert.ok(readOnlyPage, 'unexpected browser access');
+  return callback(readOnlyPage);
+}}});
 const names = ['implChatAction','implChatSearch','implLogin','implListCandidates','implListUnreadCandidates','implOpenChatByIndex','implListPositions','implListPositionsWithOptions','implNormalSearch','implOpenChat','implOpenTargetChat','implAcceptTargetResume','implDownloadTargetResume','implRecommend','implPreview','implRecommendGreet','implSetBaiduCredentials','implBossSearch','implSendMessage'];
 mock.module('../dist/toolset/index.js', { namedExports: Object.fromEntries([...names,'implClearChatSearch','implSearchControl'].map(name => [name, async (...args) => {
   calls.push({name,args});
@@ -39,6 +44,16 @@ test('search submit and check route separately and refuse mixed flags', async ()
   const before = calls.length;
   await assert.rejects(executeCommand(['search','--submit','--check','--job','测试岗位','--keyword','','--json']));
   assert.equal(calls.length,before);
+});
+
+test('search routes the AI deep search entry as a standalone action', async () => {
+  await executeCommand(['search', '--open-ai-deep-search', '--json']);
+  assert.deepEqual(calls.at(-1), { name: 'implSearchControl', args: [{ action: 'open-ai-deep-search' }, true] });
+  const before = calls.length;
+  for (const extra of [['--submit'], ['--keyword', '关键词'], ['关键词']]) {
+    await assert.rejects(executeCommand(['search', '--open-ai-deep-search', ...extra, '--json']));
+  }
+  assert.equal(calls.length, before);
 });
 
 test('contact notice route requires explicit identity and forwards only its scoped target',async()=>{
@@ -101,6 +116,9 @@ test('every business command forwards --json to its reader, including aliases an
     [['search','--submit','--json'],'implSearchControl',[{action:'submit'},true]],
     [['recommend','测试岗位','--json'],'implRecommend',['测试岗位',true,false]],
     [['deep-search','--core','Python','--bonus','评测','--json'],'implBossSearch',[{jobKeyword:undefined,coreRequirements:['Python'],bonusRequirements:['评测'],match:false,json:true}]],
+    [['deep-search','--list-jobs','--json'],'implBossSearch',[{listJobs:true,match:false,json:true}]],
+    [['deep-search','--list-candidates','--json'],'implBossSearch',[{listCandidates:true,match:false,json:true}]],
+    [['deep-search','--job','后训练平台工程师','--city','深圳','--json'],'implBossSearch',[{jobKeyword:'后训练平台工程师',jobCity:'深圳',coreRequirements:undefined,bonusRequirements:undefined,match:false,json:true}]],
     [['preview','测试候选人','--json'],'implPreview',[{candidateTarget:'测试候选人',json:true}]],
     [['greet','测试候选人','--job','测试岗位','--json'],'implRecommendGreet',[{candidateTarget:'测试候选人',jobKeyword:'测试岗位',json:true}]],
   ];
@@ -246,6 +264,73 @@ test('deep-search JSON preserves unknown count and disabled state without trigge
   activePage={url:()=>url,waitForFunction:async()=>{},evaluate:async script=>{if(script==='location.href')return url;reads++;return form;}};
   assert.deepEqual(JSON.parse(await runBossSearch({json:true})),{matched:false,form});
   assert.equal(reads,1);
+});
+
+test('deep-search lists the current candidates through the read-only connection without matching', async () => {
+  const form = { selectedJob: '测试岗位', remainingCount: 19 };
+  const candidates = Array.from({ length: 25 }, (_, index) => ({ name: `候选人${index}` }));
+  readOnlyPage = {
+    url: () => 'https://www.zhipin.com/web/chat/aiform',
+    waitForFunction: async script => assert.match(script, /ai-form-left/),
+    evaluate: async script => {
+      if (script.includes('remainingCountText')) return form;
+      if (script.includes('.geek-card-item')) return candidates;
+      assert.match(script, /job-main-text/);
+      return form.selectedJob;
+    },
+  };
+  try {
+    const result = JSON.parse(await runBossSearch({ listCandidates: true, json: true }));
+    assert.deepEqual(result, { matched: false, form, candidates: candidates.slice(0, 20) });
+    await assert.rejects(executeCommand(['deep-search', '--list-candidates', '--match', '--json']));
+  } finally {
+    readOnlyPage = undefined;
+  }
+});
+
+test('deep-search reads a menu without a search box and selects the exact job and city', async () => {
+  const location = new URL('https://www.zhipin.com/web/chat/aiform');
+  const labels = [
+    '后训练平台工程师（高级） · 深圳·南山区 · 40-70K',
+    '后训练平台工程师 · 上海·浦东新区 · 35-65K',
+    '后训练平台工程师 · 深圳·南山区 · 35-60K',
+  ];
+  let selected = 0;
+  let menuOpen = false;
+  let opens = 0;
+  const clicks = [];
+  const options = labels.map((label, index) => ({
+    checkVisibility: () => menuOpen,
+    querySelector: selector => selector === '.job-option-text' ? { textContent: label } : null,
+    classList: { contains: name => name === 'active' && selected === index },
+    closest: () => null,
+    scrollIntoView() {},
+    click() { clicks.push(index); selected = index; menuOpen = false; },
+  }));
+  const menu = { checkVisibility: () => menuOpen, querySelectorAll: () => options };
+  const button = { checkVisibility: () => true, closest: () => null, click() { opens++; menuOpen = !menuOpen; } };
+  const document = {
+    querySelectorAll: selector => selector === '.job-dropmenu-list' ? [menu] : [button],
+    querySelector: selector => selector === '.job-dropmenu-select .job-main-text' ? { textContent: labels[selected] } : {},
+  };
+  activePage = {
+    url: () => location.href,
+    evaluate: async script => script.includes('remainingCountText') ? { selectedJob: labels[selected] } : vm.runInNewContext(script, { location, document }),
+    waitForFunction: async script => {
+      const value = vm.runInNewContext(script, { location, document });
+      assert.ok(value);
+      return { jsonValue: () => value, dispose() {} };
+    },
+  };
+  const listing = JSON.parse(await runBossSearch({ listJobs: true, json: true }));
+  assert.deepEqual(listing.jobs.map(({ city, active }) => [city, active]), [['深圳', true], ['上海', false], ['深圳', false]]);
+  assert.equal(opens, 1);
+  await assert.rejects(runBossSearch({ jobKeyword: '后训练平台工程师', json: true }), /匹配到 2 项/);
+  assert.deepEqual(clicks, []);
+  const result = JSON.parse(await runBossSearch({ jobKeyword: '后训练平台工程师', jobCity: '深圳市', json: true }));
+  assert.deepEqual(clicks, [2]);
+  assert.equal(result.form.selectedJob, labels[2]);
+  assert.equal(result.matched, false);
 });
 
 test('send JSON reports page-confirmed message, preserves text, and does not request resume implicitly', async () => {

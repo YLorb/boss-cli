@@ -38,14 +38,19 @@ boss jd "模型评估工程师" --json
 | `search` | `keyword,job,candidates` | `candidateId,name,active,labels,basicInfo,summary,tags,expectation,work,education,reason,contactText`；带关键词时等待本次响应并核验ID/查询标识，成功空数组才是零结果 |
 | `search --submit` | `action,submitted,city,cityCode,job,jobId,keyword` | `submitted:true` 表示已点击一次，条件取自提交前快照 |
 | `search --check` | `true` / `false` | 只读比较预期条件和当前第 1 页渲染结果 |
+| `search --open-ai-deep-search` | `action,status,clicked,fromUrl,url` | 点击一次「AI深度搜索」并确认当前标签页到达 `/web/chat/aiform` 后返回 `status=opened` |
 | `deep-search` | `matched,form` | form 保留岗位、要求、剩余次数文字/数值、按钮文字和禁用状态 |
+| `deep-search --list-jobs` | `jobs` | 每项含 `name,city,label,active` |
+| `deep-search --list-candidates` | `matched,form,candidates` | `matched=false` 表示本次只读当前候选列表，最多返回前 20 条 |
 | `deep-search --match` | `matched,form,candidates` | candidates 含 `name,meta,work,edu,reason`，最新 20 条；排除“继续沟通”候选人 |
 | `positions` | `jobs,totalText,url` | 每项 `id,title,label,status,meta,viewed,chatted,interested` |
 | `jd` | `name,path,markdown,source` | 继续保存和复用 `.md`；source 为 `cache` 或 `page` |
 | `accept-resume` / `action agree-resume` | `action,kind,which,target,attachmentReceived` | 返回 clicked，且已等到新附件卡片；已处理请求仍报错 |
 | `download-resume` | `name,dataId,geekId,attachmentName,fileName,path,bytes,sha256` | 默认即 JSON；`--json` 同样接受；图片 geekId 为 null |
 | `probe-resume` | `name,dataId,attachment,attachmentName,request,requestEvidence,scope,download` | 默认即 JSON；scope=loaded-messages；未观察到为 NOT_OBSERVED，不代表无附件或未发送；`--download` 才返回下载详情 |
-| `preview` | `name,sourceUrl,job,path,type,ocr`，搜索／推荐另含candidateId、identityVerified | type 为 `online-resume-screenshot`，不是原附件或 OCR 结果；open-only仅搜索，见调用手册 |
+| `preview` | `name,sourceUrl,job,path,type,ocr`，搜索／推荐另含candidateId、identityVerified | type 为 `online-resume-screenshot`，不是原附件或 OCR 结果 |
+| 深度搜索 `preview --open-only` | `name,job,status,sourceUrl,resumePath,layout,screenshot,closed` | 内嵌简历已渲染时 `status=open`、`layout=inline`、`screenshot=false`、`closed=false` |
+| 深度搜索 `status` | `deepSearchResume` | 未打开时为 `null`；打开时含 `framePath,closeControlCount,canClose` |
 | `action resume` | `action,name,path,type,ocr` | 同上，为在线简历截图 |
 | `greet` | `source,name,message,status,candidates`，推荐页另含 `geekId,job,candidateId,identityVerified`；深度搜索另含 `jobKeyword` | 推荐status为clicked，只确认点击，不代表回复；搜索返回独立联系状态，见调用手册；--check只返回布尔值 |
 | `send` | `text,target,status,requestResume`；求简历时另含 `resumeRequest` | status 为 message-visible，已确认页面出现新增匹配正文；不是已读回执。未指定目标时 target 为 null |

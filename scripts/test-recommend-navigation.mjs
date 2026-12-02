@@ -16,6 +16,7 @@ mock.module('../dist/common/c_resume_capture.js', { namedExports: {
   closeCResumePanel: async () => { closes++; if (!stuck) panel = false; },
 } });
 const { backFromOnlineResume } = await import('../dist/toolset/back.js');
+const { openDeepSearchResume, readDeepSearchResumeLayout } = await import('../dist/toolset/deep-search-resume.js');
 const { selectRecommendJob: selectJob, readRecommendList } = await import('../dist/toolset/recommend.js');
 const selectRecommendJob = async (...args) => (await selectJob(...args)).label;
 const {recommendJobKey,recommendJobQuery}=await import('../dist/toolset/recommend_job.js');
@@ -212,6 +213,79 @@ test('back closes a panel; checked list is a no-op; close failure never triggers
   panel = true; stuck = true;
   await assert.rejects(backFromOnlineResume(page,true), /弹层仍可见/);
   stuck = false; panel = false;
+});
+
+test('deep search opens the exact card and back clicks only the inline viewer X', async () => {
+  const location = new URL('https://www.zhipin.com/web/chat/aiform');
+  const main = {};
+  let opened = false;
+  let duplicate = true;
+  let blocked = false;
+  const clicks = [];
+  const frame = {
+    parentFrame: () => main,
+    waitForFunction: async script => {
+      const canvas = { width: 660, height: 1150, getClientRects: () => [{}] };
+      assert.ok(vm.runInNewContext(script, {
+        location: new URL('https://www.zhipin.com/web/frame/c-resume/?source=ai'),
+        document: { readyState: 'complete', querySelector: () => canvas },
+      }));
+      return { dispose() {} };
+    },
+  };
+  const iframe = { src: 'https://www.zhipin.com/web/frame/c-resume/?source=ai', checkVisibility: () => true, contentFrame: () => frame };
+  const button = {
+    checkVisibility: () => true, contains: hit => hit === button, closest: () => null,
+    getBoundingClientRect: () => ({ left: 600, top: 30, width: 20, height: 20 }),
+    click() { clicks.push('inline-X'); opened = false; },
+  };
+  const viewer = {
+    checkVisibility: () => opened,
+    querySelectorAll(selector) {
+      if (selector === '.content iframe[src*="c-resume"]') return [iframe];
+      assert.equal(selector, ':scope > .header .operation-top .btn-quxiao');
+      return [button];
+    },
+  };
+  const card = name => ({
+    checkVisibility: () => true,
+    querySelector: selector => selector === '.geek-name' ? { textContent: name } : null,
+    scrollIntoView() {}, click() { clicks.push(name); opened = true; },
+  });
+  const document = {
+    querySelectorAll(selector) {
+      if (selector === '.ai-form-right .ai-resume') return [viewer];
+      assert.equal(selector, '.ai-form-right .geek-card-list .geek-card-item');
+      return [card('代**其他'), card('代**'), ...(duplicate ? [card('代**')] : [])];
+    },
+    elementFromPoint: () => blocked ? null : button,
+  };
+  const evaluate = script => vm.runInNewContext(script, { location, document, URL });
+  const page = {
+    url: () => location.href, mainFrame: () => main, evaluate,
+    waitForFunction: async script => {
+      const value = evaluate(script);
+      assert.ok(value);
+      return { asElement: () => value, dispose() {} };
+    },
+  };
+  await assert.rejects(openDeepSearchResume(page, '代**'), /不唯一/);
+  assert.deepEqual(clicks, []);
+  duplicate = false;
+  assert.equal(await openDeepSearchResume(page, '代**'), frame);
+  assert.deepEqual(clicks, ['代**']);
+  assert.deepEqual({ ...await readDeepSearchResumeLayout(page) }, {
+    framePath: '/web/frame/c-resume/', closeControlCount: 1, canClose: true,
+  });
+  blocked = true;
+  assert.equal((await readDeepSearchResumeLayout(page)).canClose, false);
+  await assert.rejects(backFromOnlineResume(page, true), /被遮挡/);
+  assert.deepEqual(clicks, ['代**']);
+  blocked = false;
+  assert.equal((await backFromOnlineResume(page, true)).action, 'close-inline-resume');
+  assert.deepEqual(clicks, ['代**', 'inline-X']);
+  assert.equal(await readDeepSearchResumeLayout(page), null);
+  assert.equal((await backFromOnlineResume(page, true)).action, 'noop');
 });
 
 test('standalone resume only goes back once to a verified BOSS list', async () => {

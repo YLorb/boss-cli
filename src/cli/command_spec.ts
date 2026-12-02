@@ -69,7 +69,8 @@ const timeout = (min: number, max: number) =>
 const attachmentTarget = [dataId];
 const embeddedTarget = [flag('--embedded'), candidateId, job];
 const deepSearchOptions = [
-  value('--job', '岗位关键字'),
+  value('--job', '岗位全名'),
+  { ...value('--city', '城市'), requires: '--job' },
   { ...value('--core', '核心要求'), repeatable: true, conflictsWith: '--clear-core' },
   { ...value('--bonus', '加分项'), repeatable: true, conflictsWith: '--clear-bonus' },
   flag('--clear-core'), flag('--clear-bonus'), flag('--match'),
@@ -220,21 +221,23 @@ export const COMMAND_SPECS: CommandSpec[] = [
       form('set-job', [job]),
       form('set-keyword', [value('--keyword', '关键词', { allowEmpty: true, maxLength: 20 })]),
       form('submit-search', [flag('--submit')]),
+      form('open-ai-deep-search', [flag('--open-ai-deep-search')], [], undefined, '常规搜索页'),
       form('check-search', [flag('--check'), job, value('--keyword', '关键词', { allowEmpty: true, maxLength: 20 })],
         [value('--city', '城市', { allowEmpty: true })]),
       form('search-current-filters', [], [], '关键词'),
       form('search-explicit-filters', [job], [value('--city', '城市', { allowEmpty: true })], { label: '关键词', allowEmpty: true, maxLength: 20 }, '常规搜索页'),
       form('search-explicit-filters-no-keyword', [value('--city', '城市', { allowEmpty: true }), job], [], undefined, '常规搜索页')],
-    usage: 'search [关键词] | search <关键词或空串> --job <岗位> [--city <城市或空串>] | search --city <城市或空串> --job <岗位> | search --city <城市或空串> | search --job <岗位> | search --keyword <关键词或空串> | search --submit | search --check --job <岗位> --keyword <关键词或空串> [--city <城市或空串>]',
+    usage: 'search [关键词] | search <关键词或空串> --job <岗位> [--city <城市或空串>] | search --city <城市或空串> --job <岗位> | search --city <城市或空串> | search --job <岗位> | search --keyword <关键词或空串> | search --submit | search --check --job <岗位> --keyword <关键词或空串> [--city <城市或空串>] | search --open-ai-deep-search',
     params: [
       { flag: '--city', desc: '指定城市时设置筛选，省略或留空沿用页面城市' },
       { flag: '--job', desc: '按完整岗位名唯一匹配，忽略城市和薪资展示后缀。未能唯一匹配时返回待确认' },
       { flag: '--keyword', desc: '独立设置关键词（≤20 字符），空串清空输入框' },
       { flag: '--submit', desc: '仅点击一次搜索并回执提交条件' },
       { flag: '--check', desc: '只读比较期望条件与当前第 1 页渲染结果，返回 true/false' },
+      { flag: '--open-ai-deep-search', desc: '从当前搜索页点击「AI深度搜索」一次并核对目标页，仅打开入口' },
     ],
     requires: '常规搜索页；按岗位、城市（可省略）、关键词（可为空）、提交的顺序操作',
-    sideEffects: '设置筛选或点击一次搜索。岗位待确认时本轮任务保持可继续',
+    sideEffects: '设置筛选、提交搜索或显式打开 AI 深度搜索。岗位待确认时本轮任务保持可继续',
     pages: '搜索页 /web/chat/search',
   },
   {
@@ -254,9 +257,13 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: 'deep-search',
-    formalForms: [form('deep-search', [], deepSearchOptions)],
-    usage: 'deep-search [岗位关键字] [--job <岗位>] [--core <要求>] [--bonus <加分>] [--clear-core] [--clear-bonus] [--match]',
+    formalForms: [form('deep-search', [], deepSearchOptions), form('list-deep-search-jobs', [flag('--list-jobs')]),
+      form('list-deep-search-candidates', [flag('--list-candidates')])],
+    usage: 'deep-search [岗位全名 | --job <岗位全名>] [--city <城市>] [--core <要求>] [--bonus <加分>] [--clear-core] [--clear-bonus] [--match] | deep-search --list-jobs | deep-search --list-candidates',
     params: [
+      { flag: '--list-jobs', desc: '展开并读取当前岗位下拉列表，返回岗位和城市' },
+      { flag: '--list-candidates', desc: '只读当前已加载的候选结果，最多 20 条' },
+      { flag: '--job/--city', desc: '按岗位全名及指定城市唯一匹配。省略城市时仍要求岗位唯一' },
       { flag: '--core/--bonus', desc: '可重复；同步对应分组' },
       { flag: '--match', desc: '点击立即匹配，消耗今日匹配次数，输出最新 20 条' },
     ],
@@ -282,12 +289,14 @@ export const COMMAND_SPECS: CommandSpec[] = [
     name: 'preview',
     formalForms: [form('capture-resume', [candidateId], [], '姓名', '推荐或常规搜索页'),
       form('open-resume', [candidateId, flag('--open-only')], [flag('--reopen-on-frame-error')], '姓名', '常规搜索页'),
+      form('open-deep-search-resume', [flag('--open-only')], [], '姓名', '深度搜索页'),
       form('capture-with-authorized-reopen', [candidateId, flag('--reopen-on-frame-error')], [], '姓名', '常规搜索页')],
     usage: 'preview <姓名> [--candidate-id <ID>] [--json] | ' +
-      'preview <姓名> --candidate-id <ID> [--open-only] [--reopen-on-frame-error] [--json]（仅常规搜索页）',
+      'preview <姓名> --candidate-id <ID> [--open-only] [--reopen-on-frame-error] [--json]（常规搜索页） | ' +
+      'preview <姓名> --open-only [--json]（深度搜索页）',
     params: [
       { flag: '--candidate-id', desc: '卡片候选人ID（geekId）；锁模式下必填' },
-      { flag: '--open-only', desc: '仅常规搜索页；打开并核验身份，保持展开，不截图' },
+      { flag: '--open-only', desc: '常规搜索页按候选人 ID 核验；深度搜索页按显示姓名唯一匹配。只打开并保持展开' },
       { flag: '--reopen-on-frame-error', desc: '仅搜索页；Frame失败时关闭同人预览重开一次' },
     ],
     requires: '推荐/深度搜索/常规搜索页且列表已加载',

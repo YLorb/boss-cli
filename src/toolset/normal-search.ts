@@ -124,9 +124,67 @@ function runKeywordSearch(frame: Frame, keyword: string, filters?: SearchFilters
   return submitSearchQuery(frame, keyword, () => clickSearch(frame, keyword, filters), 20_000, filters?.city);
 }
 
+const AI_DEEP_SEARCH_PATH = '/web/chat/aiform';
+const SEARCH_ROUTE_SCRIPT = `location.origin + location.pathname.replace(/\\/+$/, '')`;
+
+async function openAiDeepSearch(): Promise<string> {
+  return withBossSessionPage(async page => {
+    const fromUrl = await page.evaluate('location.href') as string;
+    const point = await page.evaluate(`(() => {
+      if (${SEARCH_ROUTE_SCRIPT} !== ${JSON.stringify(BOSS_CHAT_SEARCH_URL)}) {
+        throw Error('打开 AI 深度搜索要求当前位于常规搜索页：' + location.href);
+      }
+      const frames = document.querySelectorAll('iframe[name="searchFrame"]');
+      if (frames.length > 1) throw Error('搜索 iframe 不唯一：' + frames.length);
+      const frame = frames[0];
+      const documents = [document];
+      const inner = frame?.contentDocument;
+      if (inner?.location.origin === location.origin && inner.location.pathname.replace(/\\/+$/, '') === '/web/frame/search') {
+        documents.push(inner);
+      }
+      const isLabel = element => (element.textContent ?? '').replace(/\\s+/g, '') === 'AI深度搜索';
+      const matches = documents.flatMap(doc => [...doc.querySelectorAll('body *')].filter(element =>
+        isLabel(element) && ![...element.children].some(isLabel) &&
+        element.checkVisibility({ opacityProperty: true, visibilityProperty: true })));
+      if (matches.length !== 1) throw Error('可见的「AI深度搜索」入口缺失或不唯一：' + matches.length);
+      const label = matches[0];
+      const doc = label.ownerDocument;
+      const control = label.closest('button, a, [role="button"], [role="link"]');
+      if ((!control && doc.defaultView.getComputedStyle(label).cursor !== 'pointer') ||
+          label.closest(':disabled, [disabled], [aria-disabled="true"], [inert]')) {
+        throw Error('「AI深度搜索」入口不可点击');
+      }
+      const rect = label.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      if (!label.contains(doc.elementFromPoint(x, y))) throw Error('「AI深度搜索」入口被遮挡或超出视口');
+      if (doc === document) return { x, y };
+      const frameRect = frame.getBoundingClientRect();
+      const topX = frameRect.left + frame.clientLeft + x;
+      const topY = frameRect.top + frame.clientTop + y;
+      if (document.elementFromPoint(topX, topY) !== frame) throw Error('常规搜索 iframe 被遮挡或超出视口');
+      return { x: topX, y: topY };
+    })()`) as { x: number; y: number };
+    if (await page.evaluate('location.href') !== fromUrl) throw Error('点击前已离开原搜索页面');
+    await page.mouse.click(point.x, point.y);
+    try {
+      const route = await page.waitForFunction(`${SEARCH_ROUTE_SCRIPT} !== ${JSON.stringify(BOSS_CHAT_SEARCH_URL)}`, { timeout: 10_000 });
+      await route.dispose();
+    } catch (cause) {
+      throw new Error(`点击「AI深度搜索」后未能确认页面切换：${page.url()}`, { cause });
+    }
+    const url = new URL(await page.evaluate('location.href') as string);
+    if (url.origin !== new URL(BOSS_CHAT_SEARCH_URL).origin || url.pathname.replace(/\/+$/, '') !== AI_DEEP_SEARCH_PATH) {
+      throw Error(`点击「AI深度搜索」后到了非预期页面：${url.href}，目标=${AI_DEEP_SEARCH_PATH}`);
+    }
+    return JSON.stringify({ action: 'open-ai-deep-search', status: 'opened', clicked: true, fromUrl, url: url.href });
+  }, { ensureMenuList: false });
+}
+
 export type SearchControl =
   | { action: 'city' | 'job' | 'keyword'; value: string }
   | { action: 'submit' }
+  | { action: 'open-ai-deep-search' }
   | { action: 'check'; expected: SearchFilters & { keyword: string } };
 
 async function checkSearchResults(expected: SearchFilters & { keyword: string }): Promise<string> {
@@ -152,6 +210,7 @@ async function checkSearchResults(expected: SearchFilters & { keyword: string })
 }
 
 export async function runSearchControl(control:SearchControl,json=false):Promise<string> {
+  if (control.action === 'open-ai-deep-search') return openAiDeepSearch();
   if (control.action === 'check') return checkSearchResults(control.expected);
   return withBossSessionPage(async page=>{
     let frame=await assertNormalSearchPageReadyForPreview(page);

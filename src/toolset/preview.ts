@@ -9,6 +9,9 @@ import { visibleResumeFrame } from './search-greet.js';
 import { join } from 'node:path';
 import { ONLINE_RESUME_IFRAME_WAIT_MAX_MS } from '../browser/index.js';
 import { withBossSessionPage } from '../common/boss_session_page.js';
+import { captureResumeByWheel } from '../common/resume_scroll_capture.js';
+import { ResumeFrameOpenError } from '../common/resume_frame_locator.js';
+import { openDeepSearchResume } from './deep-search-resume.js';
 import {
   closeBossPaywallPopupIfPresent,
   describeBossPaywallPopupIfPresent,
@@ -24,7 +27,6 @@ import { ensureAppDataLayout, RESUME_SCREENSHOTS_DIR } from '../config.js';
 import {
   ensureInDeepSearchPage,
   isBossChatAiFormUrl,
-  openDeepSearchResumePreview,
   readAiFormSelectedJobLabel,
 } from './deep-search.js';
 import {
@@ -60,10 +62,11 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
       if (options.candidateId && !isBossChatSearchUrl(url) && !isBossChatRecommendUrl(url)) throw new Error('--candidate-id 仅支持常规搜索页或推荐页');
       let verifiedCandidateId: string | undefined;
       let resumeHost: Frame | undefined;
+      let inlineResume: Frame | undefined;
       let recovery: unknown;
-      if (options.openOnly) {
+      if (options.openOnly && !isBossChatAiFormUrl(url)) {
         stage='open-frame';
-        if (!isBossChatSearchUrl(url)) throw new Error('preview --open-only 当前仅支持常规搜索页');
+        if (!isBossChatSearchUrl(url)) throw new Error('preview --open-only 当前仅支持常规搜索页或深度搜索页');
         const result = await openSearchResumeOnly(page, target, options.candidateId, options.reopenOnFrameError);
         return options.json ? JSON.stringify(result) : `在线简历已打开并核对：${target}；保持展开，未截图、未沟通`;
       }
@@ -76,7 +79,22 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
         const label = await readAiFormSelectedJobLabel(page);
         job = label;
         jobLine = `当前岗位：${label}`;
-        opened = await openDeepSearchResumePreview(page, target);
+        stage = 'open-inline-resume';
+        try {
+          inlineResume = await openDeepSearchResume(page, target);
+        } catch (error) {
+          if (error instanceof ResumeFrameOpenError) {
+            const paywall = await describeBossPaywallPopupIfPresent(page);
+            if (paywall) throw new Error(paywall, { cause: error });
+          }
+          throw error;
+        }
+        if (options.openOnly) {
+          const result = { name: target, job, status: 'open', sourceUrl: url, resumePath: new URL(inlineResume.url()).pathname,
+            layout: 'inline', screenshot: false, closed: false };
+          return options.json ? JSON.stringify(result) : `已打开深度搜索内嵌简历：${target}`;
+        }
+        opened = true;
       } else if (isBossChatRecommendUrl(url)) {
         const frame = await assertRecommendPageReadyForPreview(page);
         resumeHost=frame;
@@ -109,16 +127,16 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
       }
 
       stage='ready-check';
-      const outcome = await waitForCResumeIframeOrPaywall(page, ONLINE_RESUME_IFRAME_WAIT_MAX_MS,resumeHost);
-      if (outcome !== 'iframe') {
-        const paywall = await describeBossPaywallPopupIfPresent(page);
-        await closeBossPaywallPopupIfPresent(page);
-        if (paywall) {
-          throw new Error(paywall);
+      if (!inlineResume) {
+        const outcome = await waitForCResumeIframeOrPaywall(page, ONLINE_RESUME_IFRAME_WAIT_MAX_MS,resumeHost);
+        if (outcome !== 'iframe') {
+          const paywall = await describeBossPaywallPopupIfPresent(page);
+          await closeBossPaywallPopupIfPresent(page);
+          if (paywall) throw new Error(paywall);
+          throw new Error('点击后未出现在线简历 iframe（c-resume）。');
         }
-        throw new Error('点击后未出现在线简历 iframe（c-resume）。');
+        await waitForVisibleCResumeIframeReady(page, 6_000, resumeHost);
       }
-      await waitForVisibleCResumeIframeReady(page, 6_000, resumeHost);
       if(isBossChatRecommendUrl(url)) {
         const frame=await assertRecommendPageReadyForPreview(page);
         await readRecommendCandidateId(frame,target,verifiedCandidateId);
@@ -131,8 +149,15 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
       const absPath = join(RESUME_SCREENSHOTS_DIR, fileName);
 
       stage='capture-keep-open';
-      const ok = await captureCResumeIframeToFile(page, absPath, {host:resumeHost,afterCapture:'keep-open'});
-      if (!ok) {
+      if (inlineResume) {
+        const iframe = await inlineResume.frameElement();
+        if (!iframe) throw new Error('深度搜索内嵌简历 iframe 已移除');
+        try {
+          await captureResumeByWheel(page, iframe, absPath);
+        } finally {
+          await iframe.dispose();
+        }
+      } else if (!await captureCResumeIframeToFile(page, absPath, {host:resumeHost,afterCapture:'keep-open'})) {
         await closeCResumePanel(page);
         throw new Error('在线简历 iframe 截图失败。');
       }

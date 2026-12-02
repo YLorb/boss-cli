@@ -8,6 +8,7 @@ import { RECOMMEND_CARD_IDENTITY_SCRIPT } from './recommend_identity.js';
 import { jobTitleKey } from './recommend_job.js';
 import { installBossPageGuards } from '../common/boss_page_guards.js';
 import { withBossSessionLock } from '../common/boss_session_lock.js';
+import { readDeepSearchResumeLayout } from './deep-search-resume.js';
 
 export type CheckCriteria = { page?: string; overlay?: string; state?: string; name?: string; dataId?: string; candidateId?: string; job?: string; keyword?: string; text?: string; embedded?: boolean };
 export const PAGE_TYPES = ['chat','search','recommend','deep-search','online-resume','positions','login','other'];
@@ -81,6 +82,10 @@ export async function readStatus(page: Page): Promise<any> {
  const paths:Record<string,string>={'/web/chat/index':'chat','/web/chat/search':'search','/web/chat/recommend':'recommend','/web/chat/aiform':'deep-search','/web/chat/job/list':'positions'};
  const pageType=paths[u.pathname]||(u.pathname.startsWith('/web/frame/c-resume/')?'online-resume':u.pathname.startsWith('/web/user')?'login':'other');
  const info:any=await page.evaluate(STATUS_SCRIPT);
+ if(pageType==='deep-search') {
+  info.deepSearchResume=await readDeepSearchResumeLayout(page);
+  info.resume=!!info.deepSearchResume;
+ }
  if(pageType==='search'||pageType==='recommend') {
   const frames=page.frames().filter(f=>new URL(f.url()||'about:blank').pathname.replace(/\/+$/,'')===(pageType==='search'?'/web/frame/search':'/web/frame/recommend'));
   if(frames.length!==1)throw new Error(`${pageType==='recommend'?'推荐':'搜索'} frame 缺失或不唯一，无法读取状态；main=${u.origin+u.pathname}；frames=${JSON.stringify(page.frames().map(f=>{const url=new URL(f.url()||'about:blank');return url.origin+url.pathname;}))}`);
