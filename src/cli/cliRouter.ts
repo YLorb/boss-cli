@@ -41,6 +41,7 @@ import { isAttachmentCommand, runCommandProcess } from './command_process.js';
 import { runProbeTargetResume } from '../toolset/attachment.js';
 import { runCollectionSession, syncCollectionReceipt } from '../collection/session.js';
 import { runBack } from '../toolset/back.js';
+import { runInteractionInspect, runInteractionList, runInteractionOpenResume } from '../toolset/interaction.js';
 import { parseSearchMoreArgs, runSearchMore } from '../toolset/search-more.js';
 import { inspectEmbeddedChat, checkEmbeddedChat, sendEmbeddedChat, closeEmbeddedChat } from '../toolset/embedded-chat.js';
 import { dismissContactNotice } from '../toolset/contact-notice.js';
@@ -372,7 +373,7 @@ async function executeCommandBody(argv: string[]): Promise<string> {
   const delimiter = tail.indexOf('--');
   const optionTokens = delimiter === -1 ? tail : tail.slice(0, delimiter);
   if (optionTokens.some((token) => token.startsWith('--json='))) die('❌ --json 是布尔开关，不接受值。');
-  if (json && !['collect-sync', 'favorite', 'switch-job', 'ocr', 'check', 'decide', 'flow-pause', 'flow-resume', 'flow-status', 'phase-set', 'phase-status', 'spec-list', 'status', 'search-sidebar', '--check-login', 'login', 'list', 'chat', 'chat-search', 'action', 'probe-resume', 'accept-resume', 'download-resume', 'send', 'positions', 'jd', 'deep-search', 'deepsearch', 'search', 'search-more', 'preview', 'recommend', 'greet', 'back', 'dismiss-contact-notice'].includes(cmd)) {
+  if (json && !['collect-sync', 'favorite', 'switch-job', 'ocr', 'check', 'decide', 'flow-pause', 'flow-resume', 'flow-status', 'phase-set', 'phase-status', 'spec-list', 'status', 'search-sidebar', '--check-login', 'login', 'list', 'chat', 'chat-search', 'action', 'probe-resume', 'accept-resume', 'download-resume', 'send', 'positions', 'jd', 'deep-search', 'deepsearch', 'search', 'search-more', 'preview', 'recommend', 'greet', 'back', 'dismiss-contact-notice', 'interaction', 'interaction-preview'].includes(cmd)) {
     die(`❌ ${cmd} 不支持 --json。`);
   }
   if (cmd === 'ocr') {
@@ -716,6 +717,26 @@ async function executeCommandBody(argv: string[]): Promise<string> {
       await verifyFlowNotReplayed(normalSendFlow, dataId || name || '', name, 'send');
     }
     return withFlowJournal(normalSendFlow, { candidateId: dataId || name || '', name, action: 'send' }, () => implSendMessage({ text, requestResume, target: name ? { name, dataId } : undefined, json, check }));
+  }
+
+  if (cmd === 'interaction') {
+    const { rest, opts, flags } = parseOpts(tail, new Set(['inspect']));
+    if (rest.length > 0 || Object.keys(opts).some((k) => !['tab'].includes(k)) || Array.from(flags).some((f) => !['inspect'].includes(f)) || (opts.tab ?? '').trim().startsWith('-')) {
+      die('❌ 用法: interaction [--tab <子页签>] [--inspect] [--json]');
+    }
+    if (flags.has('inspect')) {
+      return runInteractionInspect();
+    }
+    return runInteractionList({ tab: (opts.tab ?? '').trim(), json });
+  }
+
+  if (cmd === 'interaction-preview') {
+    const { rest, opts, flags } = parseOpts(tail, new Set(['open-only']));
+    const name = rest.join(' ').trim();
+    if (!name || flags.size > 1 || (flags.size === 1 && !flags.has('open-only')) || Object.keys(opts).some((k) => !['candidate-id'].includes(k)) || !opts['candidate-id']?.trim() || Object.values(opts).some((v) => !v.trim())) {
+      die('❌ 用法: interaction-preview <姓名> --candidate-id <ID> [--open-only] [--json]');
+    }
+    return runInteractionOpenResume({ name, candidateId: opts['candidate-id'].trim(), openOnly: flags.has('open-only'), json });
   }
 
   if (cmd === 'positions') {

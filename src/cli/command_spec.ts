@@ -118,7 +118,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
     name: 'check',
     formalForms: [{
       ...form('compare', [], [
-        value('--page', '页面类型', { choices: ['chat', 'search', 'recommend', 'deep-search', 'online-resume', 'positions', 'login', 'other'] }),
+        value('--page', '页面类型', { choices: ['chat', 'search', 'recommend', 'deep-search', 'online-resume', 'positions', 'interaction', 'login', 'other'] }),
         value('--overlay', '弹层', { choices: ['online-resume', 'none'] }),
         value('--state', '状态'), name,
         { ...dataId, requires: '--name', conflictsWith: '--candidate-id' },
@@ -129,7 +129,7 @@ export const COMMAND_SPECS: CommandSpec[] = [
     }],
     usage: 'check --page <page> [--overlay <ov>] [--state <state>] [--name <姓名>] [--data-id <ID>] [--candidate-id <ID>] [--job <岗位>] [--keyword <kw>] [--text <正文>] [--embedded]',
     params: [
-      { flag: '--page', desc: 'chat|search|recommend|deep-search|online-resume|positions|login|other' },
+      { flag: '--page', desc: 'chat|search|recommend|deep-search|online-resume|positions|interaction|login|other' },
       { flag: '--overlay', desc: 'online-resume|none 等弹层判定' },
       { flag: '--state', desc: 'conversation|message-visible 等状态' },
       { flag: '--data-id/--candidate-id', desc: '须配姓名；会话ID与卡片ID不可互换' },
@@ -602,6 +602,30 @@ export const COMMAND_SPECS: CommandSpec[] = [
     requires: '职位管理页',
     sideEffects: '读取职位列表；会导航到 /web/chat/job/list（离开搜索页）',
     pages: '职位管理页',
+  },
+  {
+    name: 'interaction',
+    formalForms: [form('inspect-interaction', [flag('--inspect')]), form('list-interaction', [], [value('--tab', '子页签')])],
+    usage: 'interaction [--tab <子页签>] [--inspect]',
+    params: [
+      { flag: '--tab', desc: '收藏牛人|沟通过|看过我|对我感兴趣|我看过|同事推荐' },
+      { flag: '--inspect', desc: '只读结构探测，返回页面文本与卡片结构' },
+    ],
+    requires: 'BOSS 工作台主壳（侧栏可达）',
+    sideEffects: '导航到 /web/chat/interaction；读取互动列表；不联系、不收藏',
+    pages: '互动页 /web/chat/interaction',
+  },
+  {
+    name: 'interaction-preview',
+    formalForms: [form('open-interaction-resume', [candidateId], [flag('--open-only'), json], '姓名')],
+    usage: 'interaction-preview <姓名> --candidate-id <ID> [--open-only]',
+    params: [
+      { flag: '--candidate-id', desc: '互动列表候选人ID（geekId）' },
+      { flag: '--open-only', desc: '只打开并保持简历面板，不截图' },
+    ],
+    requires: '互动页且列表已加载',
+    sideEffects: '打开在线简历并截图到底；每日查看次数有限',
+    pages: '互动页 /web/chat/interaction',
   },
   {
     name: 'jd',

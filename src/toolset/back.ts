@@ -9,7 +9,7 @@ function bossPath(url: string): string {
   return parsed.pathname;
 }
 
-const LIST_PATHS = new Set(['/web/chat/recommend', '/web/chat/search', '/web/chat/aiform', '/web/chat/index']);
+const LIST_PATHS = new Set(['/web/chat/recommend', '/web/chat/search', '/web/chat/aiform', '/web/chat/index', '/web/chat/interaction']);
 
 export function validatePreviousUrl(url: string): void {
   const parsed = new URL(url);

@@ -6,6 +6,7 @@ const MENU_LABELS: Readonly<Record<string, string>> = {
   '/web/chat/recommend': '推荐牛人',
   '/web/chat/aiform': '深度搜索',
   '/web/chat/job/list': '职位管理',
+  '/web/chat/interaction': '互动',
 };
 
 export function sidebarMenuLabel(target: URL): string | undefined {

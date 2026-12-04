@@ -11,7 +11,7 @@ import { withBossSessionLock } from '../common/boss_session_lock.js';
 import { readDeepSearchResumeLayout } from './deep-search-resume.js';
 
 export type CheckCriteria = { page?: string; overlay?: string; state?: string; name?: string; dataId?: string; candidateId?: string; job?: string; keyword?: string; text?: string; embedded?: boolean };
-export const PAGE_TYPES = ['chat','search','recommend','deep-search','online-resume','positions','login','other'];
+export const PAGE_TYPES = ['chat','search','recommend','deep-search','online-resume','positions','interaction','login','other'];
 export const STATES = ['online-resume-open','conversation','send-ready','message-visible','contact-ready','contacted','job-selected','resume-received','resume-request'];
 
 /** Snapshot only. No component methods, DOM writes, focus, navigation or polling. */
@@ -79,7 +79,7 @@ export const STATUS_SCRIPT = `(() => {
 export async function readStatus(page: Page): Promise<any> {
  const url=page.url(), u=new URL(url);
  if(u.hostname!=='www.zhipin.com') throw new Error('当前标签页不是 BOSS');
- const paths:Record<string,string>={'/web/chat/index':'chat','/web/chat/search':'search','/web/chat/recommend':'recommend','/web/chat/aiform':'deep-search','/web/chat/job/list':'positions'};
+ const paths:Record<string,string>={'/web/chat/index':'chat','/web/chat/search':'search','/web/chat/recommend':'recommend','/web/chat/aiform':'deep-search','/web/chat/job/list':'positions','/web/chat/interaction':'interaction'};
  const pageType=paths[u.pathname]||(u.pathname.startsWith('/web/frame/c-resume/')?'online-resume':u.pathname.startsWith('/web/user')?'login':'other');
  const info:any=await page.evaluate(STATUS_SCRIPT);
  if(pageType==='deep-search') {
