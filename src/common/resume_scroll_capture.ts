@@ -244,6 +244,88 @@ async function grabCanvasFrame(frame: Frame): Promise<{ image: PNG; translateY: 
 }
 
 /**
+ * 拉高视口让整份简历落进一屏，然后只截一帧。
+ *
+ * 该 canvas 的尺寸恒等于查看器可视高度，视口拉高后 canvas 同步长高、clientHeight 追平 scrollHeight，
+ * 此后没有滚动、没有重叠区、也不需要拼接——既避开逐帧合成的亚像素假差异，
+ * 也不依赖 canvas 能否导出位图（因此对含跨域资源、被污染的 canvas 同样有效）。
+ * 做不到（超高、或视口拉高后仍放不下）时返回 null，由调用方按原方案处理。
+ */
+async function trySingleViewportCapture(
+  page: Page,
+  rootFrame: Frame,
+  key: string,
+  path: string,
+): Promise<'captured' | 'too-tall' | 'not-grown' | null> {
+  const readShape = async (): Promise<{
+    iw: number; ih: number; dpr: number; client: number; total: number; chrome: number;
+    x: number; y: number; w: number; h: number;
+  } | null> => await page.evaluate(`(() => {
+    const el = document.querySelector('.resume-detail-wrap');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { iw: innerWidth, ih: innerHeight, dpr: devicePixelRatio,
+             client: el.clientHeight, total: el.scrollHeight,
+             chrome: innerHeight - el.clientHeight,
+             x: r.x, y: r.y, w: r.width, h: r.height };
+  })()`) as Promise<{
+    iw: number; ih: number; dpr: number; client: number; total: number; chrome: number;
+    x: number; y: number; w: number; h: number;
+  } | null>;
+
+  const original = await readShape();
+  if (!original) return null;
+  if (original.client >= original.total) return null; // 已放得下，交原有逻辑处理即可
+
+  const targetHeight = original.total + original.chrome + 20;
+  // 视口高度上限：Chrome 视口理论上限约 16384，留余量取 12000；
+  // 超过它的极长简历（实测 8636px 可容纳）走逐帧回退。
+  if (targetHeight > 12_000) {
+    traceResumeCapture('single-viewport', { result: 'too-tall', targetHeight });
+    return 'too-tall';
+  }
+
+  try {
+    await page.setViewport({
+      width: original.iw, height: targetHeight, deviceScaleFactor: original.dpr,
+      isMobile: false, hasTouch: false, isLandscape: false,
+    });
+    const deadline = Date.now() + 10_000;
+    let shape = await readShape();
+    while (Date.now() < deadline && shape && shape.client < shape.total) {
+      await pause(250);
+      shape = await readShape();
+    }
+    if (!shape || shape.client < shape.total) {
+      traceResumeCapture('single-viewport', { result: 'not-grown', client: shape?.client, total: shape?.total });
+      return 'not-grown';
+    }
+    // 整份简历此刻都在这一屏内：只截一帧，没有重叠区需要校验。
+    const inside = shape.x >= 0 && shape.y >= 0 &&
+      shape.x + shape.w <= shape.iw + 1 && shape.y + shape.h <= shape.ih + 1;
+    if (!inside) throw new Error('拉高视口后简历区域仍超出可视范围');
+
+    await rootFrame.evaluate(`((el) => { el.scrollTop = 0; })(globalThis[${key}])`).catch(() => undefined);
+    await pause(400);
+    const image = PNG.sync.read(Buffer.from(await page.screenshot({
+      type: 'png', clip: { x: Math.round(shape.x), y: Math.round(shape.y), width: Math.round(shape.w), height: Math.round(shape.h) },
+      captureBeyondViewport: false,
+    })));
+    if (image.height < 100 || image.width < 100) throw new Error('单帧简历截图尺寸异常');
+    await writeFile(path, PNG.sync.write(image), { flag: 'wx' });
+    traceResumeCapture('file-written', { mode: 'single-viewport', viewport: targetHeight, image: `${image.width}x${image.height}` });
+    return 'captured';
+  } finally {
+    // 无论成败都还原原视口，不能改变用户窗口。
+    await page.setViewport({
+      width: original.iw, height: original.ih, deviceScaleFactor: original.dpr,
+      isMobile: false, hasTouch: false, isLandscape: original.iw > original.ih,
+    }).catch(() => undefined);
+    await pause(500);
+  }
+}
+
+/**
  * canvas 视口布局的完整截图：按整数滚动位置逐帧取 canvas 位图，以 translateY 为纵向拼接基准。
  * 首尾与相邻重叠区都用逐像素校验兜底，任何未对齐都直接失败而不是拼出一份错图。
  */
@@ -412,6 +494,9 @@ export async function captureResumeByWheel(page: Page, iframe: ElementHandle<Ele
   const canvasFixedViewport = !!canvasProbe;
   if (canvasProbe) {
     traceResumeCapture('capture-mode', { canvasViewport: canvasProbe });
+    // 首选单屏：拉高视口让整份简历落进一屏，只截一帧。零滚动、零拼接、不依赖 canvas 导出。
+    const single = await trySingleViewportCapture(page, rootFrame, key, path);
+    if (single === 'captured') return;
     try {
       await captureCanvasViewportResume(page, frame, rootFrame, key, root, path);
       return;
