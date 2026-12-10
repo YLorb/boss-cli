@@ -39,16 +39,60 @@ export async function readDeepSearchResumeLayout(page: Page) {
   })()`) as { framePath: string | null; closeControlCount: number; canClose: boolean } | null;
 }
 
-export async function openDeepSearchResume(page: Page, name: string): Promise<Frame> {
+/** 卡片在页面上没有 geekId，只能靠「批次序号 + 卡片序号」定位；名字打码后同名的很常见。 */
+export type DeepSearchCardLocator = { group: number; index: number };
+
+function locatorScript(locator: DeepSearchCardLocator) {
+  return `
+    const lists = [...document.querySelectorAll('.ai-form-right .geek-card-list')]
+      .filter(list => list.querySelectorAll('.geek-card-item').length > 0);
+    const group = ${locator.group}, index = ${locator.index};
+    if (group < 0 || group >= lists.length) throw Error('深度搜索批次序号越界：' + group + '，实际批次=' + lists.length);
+    const cards = [...lists[group].querySelectorAll('.geek-card-item')].filter(visible);
+    if (index < 0 || index >= cards.length) throw Error('深度搜索卡片序号越界：' + index + '，该批次卡片=' + cards.length);
+    const card = cards[index];
+  `;
+}
+
+export async function readDeepSearchGroups(page: Page) {
+  return await page.evaluate(`(() => {
+    ${VIEWER_SCRIPT}
+    const norm = value => (value ?? '').replace(/\\s+/g, ' ').trim();
+    const lists = [...document.querySelectorAll('.ai-form-right .geek-card-list')]
+      .filter(list => list.querySelectorAll('.geek-card-item').length > 0);
+    return lists.map((list, group) => ({
+      group,
+      label: norm(list.querySelector('.match-date-left')?.textContent),
+      isLatest: !!list.querySelector('.match-date-highlight'),
+      cards: [...list.querySelectorAll('.geek-card-item')].filter(visible).map((card, index) => ({
+        index,
+        name: norm(card.querySelector('.geek-name')?.textContent),
+        summary: norm(card.textContent).slice(0, 120),
+        chatting: norm(card.querySelector('.geek-chat')?.textContent).includes('继续沟通'),
+      })),
+    }));
+  })()`) as Promise<{
+    group: number; label: string; isLatest: boolean;
+    cards: { index: number; name: string; summary: string; chatting: boolean }[];
+  }[]>;
+}
+
+export async function openDeepSearchResume(
+  page: Page, name: string, locator?: DeepSearchCardLocator,
+): Promise<Frame> {
   await page.evaluate(`(() => {
     ${VIEWER_SCRIPT}
     if (viewer) throw Error('深度搜索已有内嵌简历打开，请先关闭');
     const norm = value => (value ?? '').replace(/\\s+/g, ' ').trim();
     const name = norm(${JSON.stringify(name)});
+    ${locator ? locatorScript(locator) : `
     const cards = [...document.querySelectorAll('.ai-form-right .geek-card-list .geek-card-item')]
       .filter(card => visible(card) && norm(card.querySelector('.geek-name')?.textContent) === name);
     if (cards.length !== 1) throw Error('深度搜索候选人姓名缺失或不唯一：' + name + '，匹配数=' + cards.length);
     const card = cards[0];
+    `}
+    if (norm(card.querySelector('.geek-name')?.textContent) !== name)
+      throw Error('深度搜索卡片定位与姓名不符：期望 ' + name + '，实际 ' + norm(card.querySelector('.geek-name')?.textContent));
     if (norm(card.querySelector('.geek-chat')?.textContent).includes('继续沟通')) {
       throw Error('候选人已进入沟通状态：' + name);
     }

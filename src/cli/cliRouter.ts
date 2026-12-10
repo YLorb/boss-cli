@@ -826,7 +826,7 @@ async function executeCommandBody(argv: string[]): Promise<string> {
     if ([...flags].some(flag => !['open-only','reopen-on-frame-error'].includes(flag))) {
       die('❌ preview 不支持该 flag');
     }
-    const unsupportedOpts = Object.keys(opts).filter(k => k !== 'candidate-id');
+    const unsupportedOpts = Object.keys(opts).filter(k => k !== 'candidate-id' && k !== 'card-group' && k !== 'card-index');
     if (opts['candidate-id'] !== undefined && !opts['candidate-id'].trim()) die('--candidate-id 不能为空');
     if (unsupportedOpts.length > 0) {
       die(`❌ preview 不支持: --${unsupportedOpts[0]}`);
@@ -834,6 +834,18 @@ async function executeCommandBody(argv: string[]): Promise<string> {
     const candidateTarget = rest.join(' ').trim();
     if (!candidateTarget) {
       die('❌ 用法: preview <姓名>');
+    }
+    const cardOpts = ['card-group', 'card-index'].filter(k => opts[k] !== undefined);
+    if (cardOpts.length === 1) die('--card-group 与 --card-index 必须同时提供');
+    let cardGroup: number | undefined, cardIndex: number | undefined;
+    if (cardOpts.length === 2) {
+      const parse = (k: string) => {
+        const raw = (opts[k] ?? '').trim();
+        if (!/^\d+$/.test(raw)) die(`--${k} 必须是非负整数`);
+        return Number(raw);
+      };
+      cardGroup = parse('card-group');
+      cardIndex = parse('card-index');
     }
     if(flags.has('reopen-on-frame-error')&&!opts['candidate-id']?.trim())die('--reopen-on-frame-error 要求 --candidate-id');
     const previewCandidateId = opts['candidate-id']?.trim();
@@ -845,7 +857,7 @@ async function executeCommandBody(argv: string[]): Promise<string> {
     }
     let previewResult: string;
     try {
-      previewResult = await withFlowJournal(previewFlow, { candidateId: previewCandidateId ?? '', name: candidateTarget, action: 'preview' }, () => implPreview({ candidateTarget, json, ...(previewCandidateId ? {candidateId:previewCandidateId} : {}), ...(flags.has('open-only') ? { openOnly: true } : {}), ...(flags.has('reopen-on-frame-error')?{reopenOnFrameError:true}:{}) }), (result) => {
+      previewResult = await withFlowJournal(previewFlow, { candidateId: previewCandidateId ?? '', name: candidateTarget, action: 'preview' }, () => implPreview({ candidateTarget, json, ...(previewCandidateId ? {candidateId:previewCandidateId} : {}), ...(cardGroup !== undefined && cardIndex !== undefined ? {cardGroup, cardIndex} : {}), ...(flags.has('open-only') ? { openOnly: true } : {}), ...(flags.has('reopen-on-frame-error')?{reopenOnFrameError:true}:{}) }), (result) => {
         if (!json) return undefined;
         try {
           const obj = JSON.parse(result);

@@ -291,15 +291,17 @@ export const COMMAND_SPECS: CommandSpec[] = [
     name: 'preview',
     formalForms: [form('capture-resume', [candidateId], [], '姓名', '推荐或常规搜索页'),
       form('open-resume', [candidateId, flag('--open-only')], [flag('--reopen-on-frame-error')], '姓名', '常规搜索页'),
-      form('open-deep-search-resume', [flag('--open-only')], [], '姓名', '深度搜索页'),
+      form('open-deep-search-resume', [flag('--open-only'), flag('--card-group'), flag('--card-index')], [], '姓名', '深度搜索页'),
       form('capture-with-authorized-reopen', [candidateId, flag('--reopen-on-frame-error')], [], '姓名', '常规搜索页')],
     usage: 'preview <姓名> [--candidate-id <ID>] [--json] | ' +
       'preview <姓名> --candidate-id <ID> [--open-only] [--reopen-on-frame-error] [--json]（常规搜索页） | ' +
-      'preview <姓名> --open-only [--json]（深度搜索页）',
+      'preview <姓名> --open-only [--card-group N --card-index M] [--json]（深度搜索页）',
     params: [
       { flag: '--candidate-id', desc: '卡片候选人ID（geekId）；锁模式下必填' },
       { flag: '--open-only', desc: '常规搜索页按候选人 ID 核验；深度搜索页按显示姓名唯一匹配。只打开并保持展开' },
       { flag: '--reopen-on-frame-error', desc: '仅搜索页；Frame失败时关闭同人预览重开一次' },
+      { flag: '--card-group', desc: '深度搜索页批次序号（0 起，0=最新匹配记录）；重名候选人用它唯一定位' },
+      { flag: '--card-index', desc: '深度搜索页批次内卡片序号（0 起）；与 --card-group 同用，会核对姓名一致' },
     ],
     requires: '推荐/深度搜索/常规搜索页且列表已加载',
     sideEffects: '打开在线简历并截图到底；不自动跳转；每日查看次数有限',

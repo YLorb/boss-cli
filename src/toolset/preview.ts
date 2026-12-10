@@ -45,6 +45,9 @@ export type PreviewOptions = {
   json?: boolean;
   candidateTarget: string;
   candidateId?: string;
+  /** 深度搜索页专用：批次序号（0=最新匹配记录）与卡片序号，用于重名候选人唯一定位 */
+  cardGroup?: number;
+  cardIndex?: number;
   openOnly?: boolean;
   reopenOnFrameError?: boolean;
 };
@@ -81,7 +84,13 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
         jobLine = `当前岗位：${label}`;
         stage = 'open-inline-resume';
         try {
-          inlineResume = await openDeepSearchResume(page, target);
+          const locator = options.cardGroup !== undefined && options.cardIndex !== undefined
+            ? { group: options.cardGroup, index: options.cardIndex }
+            : undefined;
+          if (locator && !options.openOnly && !options.json) {
+            throw new Error('--card-group/--card-index 仅在深度搜索页定位重名候选人，需同时给 --open-only 或 --json');
+          }
+          inlineResume = await openDeepSearchResume(page, target, locator);
         } catch (error) {
           if (error instanceof ResumeFrameOpenError) {
             const paywall = await describeBossPaywallPopupIfPresent(page);
