@@ -307,10 +307,31 @@ async function trySingleViewportCapture(
 
     await rootFrame.evaluate(`((el) => { el.scrollTop = 0; })(globalThis[${key}])`).catch(() => undefined);
     await pause(400);
-    const image = PNG.sync.read(Buffer.from(await page.screenshot({
-      type: 'png', clip: { x: Math.round(shape.x), y: Math.round(shape.y), width: Math.round(shape.w), height: Math.round(shape.h) },
-      captureBeyondViewport: false,
-    })));
+    // 查看器左右两侧的「上一位/下一位」翻页按钮（.btn-back/.btn-next）垂直居中于可视区。
+    // 视口拉高后可视区等于整份简历，按钮就压到正文中间（实测压住「教育经历」标题行），
+    // 会被 OCR 当成正文并与其他行争归属。它们不是简历内容，截图期间临时隐藏。
+    await page.evaluate(`(() => {
+      const hit = [...document.querySelectorAll('.btn-back, .btn-next')].filter(el => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      });
+      globalThis.__bossHiddenPagers = hit.map(el => [el, el.style.visibility]);
+      for (const el of hit) el.style.visibility = 'hidden';
+      return hit.length;
+    })()`);
+    await pause(120);
+    let image: PNG;
+    try {
+      image = PNG.sync.read(Buffer.from(await page.screenshot({
+        type: 'png', clip: { x: Math.round(shape.x), y: Math.round(shape.y), width: Math.round(shape.w), height: Math.round(shape.h) },
+        captureBeyondViewport: false,
+      })));
+    } finally {
+      await page.evaluate(`(() => {
+        for (const [el, v] of (globalThis.__bossHiddenPagers || [])) el.style.visibility = v;
+        delete globalThis.__bossHiddenPagers;
+      })()`).catch(() => undefined);
+    }
     if (image.height < 100 || image.width < 100) throw new Error('单帧简历截图尺寸异常');
     await writeFile(path, PNG.sync.write(image), { flag: 'wx' });
     traceResumeCapture('file-written', { mode: 'single-viewport', viewport: targetHeight, image: `${image.width}x${image.height}` });
