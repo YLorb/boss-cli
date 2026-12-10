@@ -3,7 +3,7 @@ import { RESUME_PREVIEW_OPEN_GAP_MS, sleepRandom } from '../browser/index.js';
 import { withBossSessionPage } from '../common/boss_session_page.js';
 import { ensurePage } from '../common/ensure_page.js';
 import { withReadOnlyPage } from './check.js';
-import { BOSS_CHAT_SEARCH_URL, selectCity, readSearchSettings, selectSearchJob, searchFiltersMatch, type SearchFilters } from './search_filters.js';
+import { BOSS_CHAT_SEARCH_URL, selectCity, readSearchSettings, selectSearchJob, selectSchoolLevel, searchFiltersMatch, type SearchFilters } from './search_filters.js';
 import { SEARCH_STATE_SCRIPT, searchCityKey, submitSearchQuery, searchMatchesEvidenceScript, type SearchQueryEvidence } from './search_query.js';
 
 const SEARCH_FRAME_READY_TIMEOUT_MS = 18_000;
@@ -376,7 +376,8 @@ export async function runNormalSearch(keyword?: string, json = false, filters?: 
           return JSON.stringify({action:'job',submitted:false,...settings,...selection},null,json?undefined:2);
         }
         if (filters.city) frame = await selectCity(frame, filters.city);
-        filters = {city:filters.city || undefined,job:selection.job};
+        if (filters.schoolLevel?.length) await selectSchoolLevel(frame, filters.schoolLevel);
+        filters = {city:filters.city || undefined,job:selection.job, ...(filters.schoolLevel?.length ? {schoolLevel:filters.schoolLevel} : {})};
       }
       let evidence:SearchQueryEvidence|undefined;
       if (kw || filters) {
@@ -392,7 +393,7 @@ export async function runNormalSearch(keyword?: string, json = false, filters?: 
       if(evidence && !(await frame.evaluate(searchMatchesEvidenceScript(evidence))))throw Error('读取结果期间搜索条件或列表已变化，停止');
       if(evidence && JSON.stringify(candidates.map(x=>x.candidateId))!==JSON.stringify(evidence.cards.map(x=>x.id)))throw Error('输出候选人与本次搜索响应不一致');
       if (filters && !await frame.evaluate(searchFiltersMatch(filters))) throw Error('读取结果期间城市或岗位变化');
-      if (json) return JSON.stringify({ keyword: currentKeyword || kw, job: currentJob, city: settings.city, jobId: settings.jobId, cityCode: settings.cityCode, candidates });
+      if (json) return JSON.stringify({ keyword: currentKeyword || kw, job: currentJob, city: settings.city, jobId: settings.jobId, cityCode: settings.cityCode, schoolLevel: settings.schoolLevel, schoolLevelLabels: settings.schoolLevelLabels, candidates });
       return renderNormalSearchCandidates(candidates, {
         keyword: currentKeyword || kw,
         job: currentJob,

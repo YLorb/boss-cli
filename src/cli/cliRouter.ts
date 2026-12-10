@@ -36,6 +36,7 @@ import {
   implSendMessage,
 } from '../toolset/index.js';
 import { printBossInteractiveBanner } from './banner.js';
+import { SCHOOL_LEVEL_LABELS } from '../toolset/search_filters.js';
 import { jsonError, splitJsonFlag } from './output.js';
 import { isAttachmentCommand, runCommandProcess } from './command_process.js';
 import { runProbeTargetResume } from '../toolset/attachment.js';
@@ -776,8 +777,17 @@ async function executeCommandBody(argv: string[]): Promise<string> {
   if (cmd === 'search') {
     const searchFlags = new Set(['submit', 'check', 'open-ai-deep-search']);
     const { rest, opts, flags } = parseOpts(tail, searchFlags);
-    if ([...flags].some(f => !searchFlags.has(f)) || Object.keys(opts).some(key=>!['city','job','keyword'].includes(key))) {
+    if ([...flags].some(f => !searchFlags.has(f)) || Object.keys(opts).some(key=>!['city','job','keyword','school-level'].includes(key))) {
       die('❌ 搜索参数无效。用法见 boss commands search --json');
+    }
+    const rawSchoolLevel = opts['school-level']?.trim();
+    const schoolLevel = rawSchoolLevel
+      ? rawSchoolLevel.split(/[,，、]/).map(item => item.trim()).filter(Boolean)
+      : undefined;
+    if (schoolLevel) {
+      if (!schoolLevel.length) die('--school-level 不能为空；如需清空请传 不限');
+      const unknown = schoolLevel.filter(item => !SCHOOL_LEVEL_LABELS.includes(item));
+      if (unknown.length) die(`❌ 院校选项不存在：${unknown.join('/')}；可选：${SCHOOL_LEVEL_LABELS.join('/')}`);
     }
     if (flags.has('open-ai-deep-search')) {
       if (tail.length !== 1) die('search --open-ai-deep-search 须独立使用，可带 --json');
@@ -797,7 +807,7 @@ async function executeCommandBody(argv: string[]): Promise<string> {
       return implSearchControl({action:'submit'},json);
     }
     const keys=Object.keys(opts);
-    if(!rest.length&&keys.length===1) {
+    if(!rest.length&&keys.length===1&&keys[0]!=='school-level') {
       const action=keys[0] as 'city'|'job'|'keyword';
       const value=opts[action]?.trim();
       if(value===undefined || (action==='job'&&!value) || (action==='keyword'&&value.length>20))die('岗位名称不能为空，关键词最多20字符');
@@ -806,7 +816,7 @@ async function executeCommandBody(argv: string[]): Promise<string> {
     if (Object.keys(opts).length) {
       if(opts.keyword!==undefined)die('--keyword 须独立使用');
       if (!opts.job?.trim()) die('筛选搜索须提供岗位名称');
-      return implNormalSearch(keyword,json,{city:opts.city?.trim(),job:opts.job.trim()});
+      return implNormalSearch(keyword,json,{city:opts.city?.trim(),job:opts.job.trim(), ...(schoolLevel ? {schoolLevel} : {})});
     }
     return implNormalSearch(keyword || undefined, json);
   }

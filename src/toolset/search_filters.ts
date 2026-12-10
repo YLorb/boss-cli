@@ -4,7 +4,7 @@ import { isSelectionContextLost, watchSelectionNavigation } from '../common/sele
 import { SEARCH_STATE_SCRIPT, searchCityKey } from './search_query.js';
 import { jobTitleKey } from './recommend_job.js';
 
-export type SearchFilters = {city?: string; job: string};
+export type SearchFilters = {city?: string; job: string; schoolLevel?: string[]};
 type JobSelection =
   | {status: 'selected'; job: string}
   | {status: 'needs-confirmation'; requestedJob: string; reason: 'not-found' | 'ambiguous'; options: string[]};
@@ -13,6 +13,24 @@ const jobLabel = "document.querySelector('.search-current-job')?.textContent.tri
 const cityOptions = '.city-wrap .city-box.searching .search-result-item';
 const jobOptions = '.search-job-list-C li[ka="search_select_job"]';
 const cityInput = '.city-wrap .search-city-kw input';
+// 院校要求：选项与取值的唯一真源是页面组件 DegreeCommon 的 $data.schoolLevelList，
+// 不在此处硬编码 1101/1102 之类的码值，避免平台改版后静默错配。
+export const SCHOOL_CODES_JS = `(() => {
+  const root = document.querySelector('.degree-condition-ui');
+  const list = root && root.__vue__ && root.__vue__.$data ? root.__vue__.$data.schoolLevelList : null;
+  if (!Array.isArray(list) || !list.length) throw Error('院校要求选项表缺失，无法解析院校筛选值');
+  return list.map(x => ({value: Number(x.value), label: String(x.label), checked: !!x.checked}));
+})()`;
+const SCHOOL_CODES_SAFE_JS = `(() => { try { return ${SCHOOL_CODES_JS}; } catch (e) { return []; } })()`;
+// 平台对 schoolLevel 的序列化不统一：未选时是 [-1]，单选时退化为数字 1103，多选可能是 "1103,1104"。
+// 一律归一化成数字数组再比较，避免 typeof 假设。
+export const SCHOOL_CODES_NORMALIZE_JS = `((value) => {
+  if (value === null || value === undefined || value === '') return [];
+  if (Array.isArray(value)) return value.map(Number).filter(n => Number.isFinite(n));
+  if (typeof value === 'number') return Number.isFinite(value) ? [value] : [];
+  return String(value).split(/[,，\\s]+/).map(s => Number(s)).filter(n => Number.isFinite(n));
+})`;
+export const SCHOOL_LEVEL_LABELS = ['不限', '统招本科', '双一流院校', '211院校', '985院校', '留学生', 'QS 100', 'QS 500'];
 export const BOSS_CHAT_SEARCH_URL = 'https://www.zhipin.com/web/chat/search';
 const CITY_CONFIRM_TIMEOUT_MS = 8_000;
 // Tolerate whitespace and the optional 市 suffix; a stricter predicate silently matches nothing and times out.
@@ -125,13 +143,120 @@ export async function selectCity(frame: Frame, city: string): Promise<Frame> {
 }
 
 export function searchFiltersMatch(filters: SearchFilters): string {
+  const school = filters.schoolLevel === undefined ? 'true' : `(() => {
+    const table = ${SCHOOL_CODES_JS};
+    const toCodes = ${SCHOOL_CODES_NORMALIZE_JS};
+    const want = ${JSON.stringify(filters.schoolLevel)}.map(label => {
+      if (label === '不限') return -1; // 复位项不在选项表里，固定 -1
+      const hit = table.find(t => t.label === label);
+      if (!hit) throw Error('院校选项不存在：' + label + '；可选：' + table.map(t => t.label).join('/'));
+      return hit.value;
+    }).sort((a, b) => a - b);
+    const cur = toCodes(s.params.schoolLevel).sort((a, b) => a - b);
+    return JSON.stringify(cur) === JSON.stringify(want);
+  })()`;
   return `(() => {
     const s = ${SEARCH_STATE_SCRIPT};
     const n = ${norm};
     const t = ${titleKey};
     return ${filters.city === undefined ? 'true' : `n(s.params.cityName) === n(${JSON.stringify(filters.city)})`} &&
-      t(${jobLabel} ?? '') === t(${JSON.stringify(filters.job)}) && ${jobTitleKey(filters.job) === '不限职位' ? '!s.params.jobId' : '!!s.params.jobId'};
+      t(${jobLabel} ?? '') === t(${JSON.stringify(filters.job)}) && ${jobTitleKey(filters.job) === '不限职位' ? '!s.params.jobId' : '!!s.params.jobId'} && ${school};
   })()`;
+}
+
+/**
+ * 设置「院校要求」多选。取值由页面组件实时解析，不硬编码码值。
+ * 点击前校验面板可见与选项唯一，点击后回读 params.schoolLevel 与渲染列表一致性。
+ */
+export async function selectSchoolLevel(frame: Frame, labels: string[]): Promise<number[]> {
+  const requested = [...new Set(labels.map(label => label.trim()).filter(Boolean))];
+  if (!requested.length) throw Error('院校筛选不能为空；如需清空请传「不限」');
+  const before = await readSearchSettings(frame);
+  if (!before.job) throw Error('设置院校筛选前无法确认当前搜索岗位');
+
+  await frame.waitForFunction(`!(${SEARCH_STATE_SCRIPT}).loading`, {timeout: 8_000});
+
+  const plan = (await frame.evaluate(`(() => {
+    const table = ${SCHOOL_CODES_JS};
+    const requested = ${JSON.stringify(requested)};
+    const want = requested.map(label => {
+      if (label === '不限') return {value: -1, label: '不限'};
+      const hit = table.find(t => t.label === label);
+      if (!hit) throw Error('院校选项不存在：' + label + '；可选：' + table.map(t => t.label).join('/'));
+      return {value: hit.value, label: hit.label};
+    });
+    const schoolUi = document.querySelector('.school-ui');
+    if (!schoolUi) throw Error('院校要求面板缺失');
+    if (!schoolUi.getClientRects().length) throw Error('院校要求面板不可见，需先展开筛选面板');
+    const current = ${SCHOOL_CODES_NORMALIZE_JS}((${SEARCH_STATE_SCRIPT}).params.schoolLevel);
+    return {want, current, table};
+  })()`)) as {want: {value: number; label: string}[]; current: number[]; table: {value: number; label: string; checked: boolean}[]};
+
+  const wantCodes = plan.want.map(item => item.value).sort((a, b) => a - b);
+  const sameSet = (left: number[], right: number[]) =>
+    JSON.stringify([...left].sort((a, b) => a - b)) === JSON.stringify([...right].sort((a, b) => a - b));
+
+  if (!sameSet(wantCodes, plan.current)) {
+    if (wantCodes.length === 1 && wantCodes[0] === -1) {
+      // 「不限」是复位项，与其余选项互斥。
+      await frame.evaluate(`(() => {
+        const norm = ${norm};
+        const schoolUi = document.querySelector('.school-ui');
+        if (!schoolUi) throw Error('院校要求面板缺失');
+        const reset = [...schoolUi.children].find(el => el.tagName === 'SPAN' && norm(el.textContent) === '不限');
+        if (!reset) throw Error('院校「不限」按钮缺失');
+        if (!reset.getClientRects().length) throw Error('院校「不限」按钮不可见');
+        reset.click();
+      })()`);
+      await frame.waitForFunction(`(() => {
+        const s = ${SEARCH_STATE_SCRIPT};
+        const cur = ${SCHOOL_CODES_NORMALIZE_JS}(s.params.schoolLevel);
+        return !s.loading && JSON.stringify(cur) === '[-1]';
+      })()`, {timeout: 10_000});
+    } else {
+      // 多选是累加语义：按目标集合对账，多退少补，而不是只加不减。
+      const ops = [
+        ...plan.table.filter(item => item.checked && !wantCodes.includes(item.value)).map(item => ({value: item.value, label: item.label, want: false})),
+        ...plan.want.filter(item => !plan.current.includes(item.value)).map(item => ({value: item.value, label: item.label, want: true})),
+      ];
+      for (const op of ops) {
+        await frame.evaluate(`(() => {
+          const norm = ${norm};
+          const label = ${JSON.stringify(op.label)};
+          const want = ${op.want};
+          const table = ${SCHOOL_CODES_JS};
+          const row = [...document.querySelectorAll('.school-ui .school-item')].filter(el => norm(el.textContent) === norm(label));
+          if (row.length !== 1) throw Error('院校选项行不唯一或缺失：' + label + ' count=' + row.length);
+          const item = table.find(t => t.label === label);
+          if (!item) throw Error('院校选项表缺少该项：' + label);
+          if (item.checked === want) return;
+          const box = row[0].querySelector('label.checkbox');
+          if (!box) throw Error('院校选项勾选框缺失：' + label);
+          if (!box.getClientRects().length) throw Error('院校选项不可见：' + label);
+          box.click();
+        })()`);
+        await frame.waitForFunction(`(() => {
+          const s = ${SEARCH_STATE_SCRIPT};
+          const cur = ${SCHOOL_CODES_NORMALIZE_JS}(s.params.schoolLevel);
+          return !s.loading && cur.includes(${op.value}) === ${op.want};
+        })()`, {timeout: 10_000});
+      }
+    }
+  }
+
+  await frame.waitForFunction(`(() => {
+    const s = ${SEARCH_STATE_SCRIPT};
+    const want = ${JSON.stringify(wantCodes)};
+    const cur = ${SCHOOL_CODES_NORMALIZE_JS}(s.params.schoolLevel).sort((a, b) => a - b);
+    return !s.loading && JSON.stringify(cur) === JSON.stringify(want) &&
+      JSON.stringify(s.cards) === JSON.stringify(s.rendered);
+  })()`, {timeout: 15_000});
+
+  const after = await readSearchSettings(frame);
+  if (after.job !== before.job || after.jobId !== before.jobId) {
+    throw Error('设置院校筛选后搜索岗位发生变化，停止');
+  }
+  return wantCodes;
 }
 
 export async function selectSearchJob(frame: Frame, job: string): Promise<JobSelection> {
@@ -184,6 +309,12 @@ export async function selectSearchJob(frame: Frame, job: string): Promise<JobSel
 export async function readSearchSettings(frame: Frame) {
   return frame.evaluate(`(() => {
     const s = ${SEARCH_STATE_SCRIPT};
-    return {city:s.params.cityName || '', job:${jobLabel}, keyword:s.keyword, jobId:s.params.jobId, cityCode:s.params.city};
-  })()`) as Promise<{city:string;job:string;keyword:string;jobId:string;cityCode:string|number}>;
+    const table = ${SCHOOL_CODES_SAFE_JS};
+    const codes = ${SCHOOL_CODES_NORMALIZE_JS}(s.params.schoolLevel);
+    const label = code => code === -1 ? '不限' : ((table.find(t => t.value === code) || {}).label || String(code));
+    return {city:s.params.cityName || '', job:${jobLabel}, keyword:s.keyword, jobId:s.params.jobId, cityCode:s.params.city,
+      schoolLevel:codes, schoolLevelLabels:codes.map(label),
+      degree:(s.params.degree || []).map(Number), experience:(s.params.experience || []).map(Number)};
+  })()`) as Promise<{city:string;job:string;keyword:string;jobId:string;cityCode:string|number;
+    schoolLevel:number[];schoolLevelLabels:string[];degree:number[];experience:number[]}>;
 }

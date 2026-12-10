@@ -9,7 +9,8 @@ export const SEARCH_STATE_SCRIPT = `(() => {
  if(typeof v.loadding$!=='boolean'||!Array.isArray(v.renderList$)||!v.params$)throw Error('搜索完成状态字段不符');
  const key=g=>({id:g?.encryptGeekId||'',lid:g?.lid||''});
  return {loading:v.loadding$,initializing:v.isInitPage$,keyword:document.querySelector('.search-input')?.value,
-  params:{keywords:v.params$.keywords,jobId:v.params$.jobId||'',city:v.params$.city,cityName:v.params$.cityName,page:Number(v.params$.page)},
+  params:{keywords:v.params$.keywords,jobId:v.params$.jobId||'',city:v.params$.city,cityName:v.params$.cityName,page:Number(v.params$.page),
+   schoolLevel:v.params$.schoolLevel,degree:v.params$.degree,experience:v.params$.experience},
   rendered:v.renderList$.filter(x=>x.geekCard).map(x=>key(x.geekCard)),
   cards:[...document.querySelectorAll('.geek-info-card')].map(e=>key(e.__vue__?.$props?.geek?.geekCard))};
 })()`;
