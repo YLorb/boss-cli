@@ -1,4 +1,4 @@
-import type { ElementHandle, Page } from 'puppeteer-core';
+import type { ElementHandle, Frame, Page } from 'puppeteer-core';
 import { PNG } from 'pngjs';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -182,6 +182,160 @@ export async function captureVisibleRegion(page: Page, clip: { x: number; y: num
   return cropped;
 }
 
+/**
+ * 内嵌查看器（/web/chat/aiform）的简历不用 iframe 内滚动，而是外层容器滚动 + iframe 被撑到全高，
+ * 且 iframe 里的 canvas 是 `position:fixed` 的固定视口窗口（尺寸恒等于 iframe 视口），
+ * 靠 `transform: translateY(scrollTop)` 反向位移并用同一块 bitmap 重绘。
+ *
+ * 这种布局必须按 canvas bitmap 取帧：窗口截图会把 translateY 造成的亚像素位移叠进去，
+ * 相邻帧在重叠区出现 2%~6% 的假差异，正是「简历截图重叠校验失败」的来源。
+ * 实测（2026-12-10）：整数滚动位置 + 以 translateY 为拼接基准时，相邻帧重叠区 diffRatio = 0，
+ * 逐像素完全一致；而用 scrollTop 基准会在尾端（scrollTop=2112.667 / translateY=2112）产生 2.16% 假差异。
+ */
+type CanvasViewportProbe = {
+  mode: 'canvas-viewport';
+  translateY: number;
+  cssWidth: number;
+  cssHeight: number;
+  bitmapWidth: number;
+  bitmapHeight: number;
+};
+
+/** canvas 含跨域资源导致无法导出位图；调用方据此回退到窗口截图。 */
+class CanvasTaintedError extends Error {}
+
+async function probeCanvasViewport(
+  page: Page,
+  frame: Frame,
+  rootFrame: Frame,
+  key: string,
+): Promise<CanvasViewportProbe | null> {
+  // 只有滚动根不是简历自身文档时（外层容器滚动）才可能是该布局。
+  if (rootFrame === frame) return null;
+  return (await frame.evaluate(`(() => {
+    const canvas = document.querySelector('canvas#resume');
+    if (!(canvas instanceof HTMLCanvasElement)) return null;
+    const style = getComputedStyle(canvas);
+    if (style.position !== 'fixed') return null;
+    const rect = canvas.getBoundingClientRect();
+    const m = (canvas.getAttribute('style') || '').match(/translateY\\((-?[0-9.]+)px\\)/);
+    return { mode: 'canvas-viewport', translateY: m ? parseFloat(m[1]) : 0,
+      cssWidth: rect.width, cssHeight: rect.height,
+      bitmapWidth: canvas.width, bitmapHeight: canvas.height };
+  })()`)) as CanvasViewportProbe | null;
+}
+
+/** 取当前 canvas 帧的 PNG 位图（不走窗口截图，避免合成层亚像素位移）。 */
+async function grabCanvasFrame(frame: Frame): Promise<{ image: PNG; translateY: number }> {
+  const raw = (await frame.evaluate(`(() => {
+    const canvas = document.querySelector('canvas#resume');
+    if (!(canvas instanceof HTMLCanvasElement)) throw Error('在线简历 canvas 已移除');
+    const m = (canvas.getAttribute('style') || '').match(/translateY\\((-?[0-9.]+)px\\)/);
+    let dataUrl = '';
+    try { dataUrl = canvas.toDataURL('image/png'); }
+    catch (error) { return { tainted: true, reason: String(error && error.message || error), translateY: m ? parseFloat(m[1]) : 0 }; }
+    return { dataUrl, translateY: m ? parseFloat(m[1]) : 0 };
+  })()`)) as { dataUrl?: string; tainted?: boolean; reason?: string; translateY: number };
+  // 简历里出现跨域图片时 canvas 会被污染，toDataURL 直接抛 SecurityError。
+  // 这是内容限制而非拼接问题，交给调用方回退到窗口截图，不要在这里猜。
+  if (raw.tainted) return { image: null as unknown as PNG, translateY: raw.translateY };
+  if (!raw.dataUrl || !raw.dataUrl.startsWith('data:image/png;base64,')) throw Error('在线简历 canvas 读取失败');
+  return { image: PNG.sync.read(Buffer.from(raw.dataUrl.slice('data:image/png;base64,'.length), 'base64')), translateY: raw.translateY };
+}
+
+/**
+ * canvas 视口布局的完整截图：按整数滚动位置逐帧取 canvas 位图，以 translateY 为纵向拼接基准。
+ * 首尾与相邻重叠区都用逐像素校验兜底，任何未对齐都直接失败而不是拼出一份错图。
+ */
+async function captureCanvasViewportResume(
+  page: Page,
+  frame: Frame,
+  rootFrame: Frame,
+  key: string,
+  root: ElementHandle<Element>,
+  path: string,
+): Promise<void> {
+  const readMetrics = async () => await rootFrame.evaluate(
+    `((el) => ({ top: el.scrollTop, total: el.scrollHeight, client: el.clientHeight, x: el.getBoundingClientRect().x, y: el.getBoundingClientRect().y }))(globalThis[${key}])`,
+  ) as { top: number; total: number; client: number; x: number; y: number };
+
+  const setTop = async (target: number) => {
+    await rootFrame.evaluate(`((el, t) => { el.scrollTop = t; })(globalThis[${key}], ${target})`);
+    await pause(1_200);
+  };
+
+  const initial = await readMetrics();
+  const client = Math.floor(initial.client);
+  const total = initial.total;
+  if (client <= 0) throw new Error('在线简历可视高度无效');
+
+  // 整数步长 + 整数位置：亚像素滚动会让 canvas 的 translateY 取整，导致拼接基准漂移。
+  const step = Math.floor(client * 0.65);
+  if (step <= 0) throw new Error('在线简历滚动步长无效');
+  const positions: number[] = [];
+  for (let top = 0; top < total - client; top += step) positions.push(top);
+  const lastTop = Math.floor(total - client);
+  if (positions[positions.length - 1] !== lastTop) positions.push(lastTop);
+
+  const frames: { translateY: number; image: PNG }[] = [];
+  for (const top of positions) {
+    await setTop(top);
+    const probed = await probeCanvasViewport(page, frame, rootFrame, key);
+    if (!probed) throw new Error('在线简历 canvas 在截图期间消失');
+    const grab = await grabCanvasFrame(frame);
+    if (!grab.image) {
+      traceResumeCapture('canvas-tainted', { top });
+      throw new CanvasTaintedError('在线简历 canvas 含跨域资源，无法读取位图');
+    }
+    frames.push({ translateY: grab.translateY, image: grab.image });
+    traceResumeCapture('canvas-frame', { top, translateY: grab.translateY, bitmap: `${grab.image.width}x${grab.image.height}` });
+    if (frames.length > 100) throw new Error('在线简历超过 100 屏，未确认到底，停止截图');
+  }
+
+  const first = frames[0]!;
+  const probedFirst = await probeCanvasViewport(page, frame, rootFrame, key);
+  const scale = probedFirst ? probedFirst.bitmapWidth / probedFirst.cssWidth : 0;
+  if (!(scale > 0)) throw new Error('在线简历 canvas 位图比例无效');
+
+  // 以 translateY 为基准逐帧校验重叠区，任何非零差异都视为拼接不可信。
+  for (let i = 1; i < frames.length; i++) {
+    const prev = frames[i - 1]!, cur = frames[i]!;
+    const offset = Math.round((cur.translateY - prev.translateY) * scale);
+    const overlap = prev.image.height - offset;
+    if (overlap < 24) continue;
+    let different = 0, samples = 0;
+    for (let y = 3; y + 5 < overlap - 3; y += 5) for (let x = 3; x + 5 < prev.image.width - 3; x += 5) {
+      for (let c = 0; c < 3; c++) {
+        let a = 0, b = 0;
+        for (let dy = 0; dy < 5; dy++) for (let dx = 0; dx < 5; dx++) {
+          a += prev.image.data[((offset + y + dy) * prev.image.width + x + dx) * 4 + c];
+          b += cur.image.data[((y + dy) * cur.image.width + x + dx) * 4 + c];
+        }
+        samples++; if (Math.abs(a - b) / 25 > 20) different++;
+      }
+    }
+    traceResumeCapture('canvas-overlap', { index: i, offset, overlap, differentRatio: samples ? different / samples : 0 });
+    if (samples && different / samples > 0) {
+      throw new Error(`在线简历分屏拼接不一致：第 ${i} 帧与前一帧重叠区差异 ${(different / samples * 100).toFixed(2)}%，停止生成`);
+    }
+  }
+
+  const width = first.image.width;
+  const height = Math.round(frames[frames.length - 1]!.translateY * scale) + first.image.height;
+  if (width * height > MAX_PIXELS) throw new Error('完整简历截图超过像素上限');
+  const output = new PNG({ width, height });
+  output.data.fill(255);
+  for (const item of frames) {
+    const start = Math.round(item.translateY * scale);
+    PNG.bitblt(item.image, output, 0, 0, item.image.width, item.image.height, 0, start);
+  }
+
+  // 还原到顶部，避免把查看器留在底部影响后续操作。
+  await setTop(0);
+  await writeFile(path, PNG.sync.write(output), { flag: 'wx' });
+  traceResumeCapture('file-written', { bytes: PNG.sync.write(output).length, mode: 'canvas-viewport', frames: frames.length });
+}
+
 export async function captureResumeByWheel(page: Page, iframe: ElementHandle<Element>, path: string): Promise<void> {
   const frame = await iframe.contentFrame();
   if (!frame) throw new Error('无法读取在线简历 iframe 的滚动信息');
@@ -251,10 +405,26 @@ export async function captureResumeByWheel(page: Page, iframe: ElementHandle<Ele
     })(globalThis[${key}])`) as Record<string, unknown>;
     traceResumeCapture('root-choice', { outer: !!outer, rootFrame: outer ? 'parent' : 'iframe', ...shape });
   }
+  // 内嵌查看器的 canvas 固定视口布局：必须按 canvas 位图取帧，窗口截图会带入亚像素假差异。
+  // 若简历里含跨域图片，canvas 会被污染而无法导出位图，此时退回下方原有的窗口截图逻辑
+  // （回退路径改用整数 scrollTop，避免 canvas 取整位移造成假差异）。
+  const canvasProbe = await probeCanvasViewport(page, frame, rootFrame, key);
+  const canvasFixedViewport = !!canvasProbe;
+  if (canvasProbe) {
+    traceResumeCapture('capture-mode', { canvasViewport: canvasProbe });
+    try {
+      await captureCanvasViewportResume(page, frame, rootFrame, key, root, path);
+      return;
+    } catch (error) {
+      if (!(error instanceof CanvasTaintedError)) throw error;
+      traceResumeCapture('canvas-fallback', { reason: error.message });
+      await rootFrame.evaluate(`((el) => { el.scrollTop = 0; })(globalThis[${key}])`).catch(() => undefined);
+      await pause(600);
+    }
+  }
   const reportedObstructions = new Set<string>();
   const read = async (): Promise<Metrics> => {
-    const sourceUrl = page.url();
-    const { obstructionMessages, ...metrics } = await rootFrame.evaluate(
+    const sourceUrl = page.url();    const { obstructionMessages, ...metrics } = await rootFrame.evaluate(
       `${RESUME_SCROLL_METRICS_SCRIPT}(globalThis[${key}], ${JSON.stringify(sourceUrl)}, ${rootFrame === frame})`,
     ) as Metrics & { obstructionMessages: string[] };
     for (const detail of obstructionMessages) {
@@ -313,6 +483,16 @@ export async function captureResumeByWheel(page: Page, iframe: ElementHandle<Ele
     return result;
   };
   const moveTo = async (target: number) => {
+    // canvas 固定视口布局下滚轮会产生亚像素 top（如 372.6667），使 canvas 只能取整位移，
+    // 窗口截图的重叠区因此出现成片假差异。此处直接写整数 scrollTop，让位移落在整像素上。
+    if (canvasFixedViewport) {
+      await rootFrame.evaluate(`((el, t) => { el.scrollTop = t; })(globalThis[${key}], ${Math.round(target)})`);
+      await pause(900);
+      const m = await stable();
+      if (Math.abs(m.top - Math.round(target)) > 0.5)
+        throw new Error(`在线简历未滚动至目标位置：${target}，实际=${m.top}`);
+      return m;
+    }
     let m = await stable();
     for (let i = 0; Math.abs(m.top - target) > 0.5 && i < 100; i++) {
       const before = m.top;
@@ -369,7 +549,13 @@ export async function captureResumeByWheel(page: Page, iframe: ElementHandle<Ele
         throw new Error('到达底部后简历内容仍在变化，请待加载完成后重试');
       }
       const before = m;
-      m = await scrollSegment(Math.min(m.height * 0.65, m.total - m.height - m.top), m);
+      // canvas 固定视口布局按整数位置逐屏推进，避免亚像素滚动。
+      const nextTop = canvasFixedViewport
+        ? Math.min(Math.floor(m.top) + Math.floor(m.height * 0.65), Math.floor(m.total - m.height))
+        : null;
+      m = nextTop !== null
+        ? await moveTo(nextTop)
+        : await scrollSegment(Math.min(m.height * 0.65, m.total - m.height - m.top), m);
       if (m.top <= before.top + 0.5) throw new Error('在线简历滚轮无响应，停止截图');
       if (m.total !== before.total) throw new Error('简历高度在滚动时变化，请待加载完成后重试');
     }
