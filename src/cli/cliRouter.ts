@@ -558,10 +558,10 @@ async function executeCommandBody(argv: string[]): Promise<string> {
   }
 
   if (cmd === 'favorite') {
-    const {rest,flags,opts}=parseOpts(tail,new Set(['check']));
-    if(rest.length||[...flags].some(f=>f!=='check')||!opts['candidate-id']?.trim()||Object.keys(opts).some(k=>k!=='candidate-id'))
-      die('favorite --candidate-id <当前简历ID> [--check] [--json]');
-    return favoriteResume(opts['candidate-id'],flags.has('check'));
+    const {rest,flags,opts}=parseOpts(tail,new Set(['check','remove']));
+    if(rest.length||[...flags].some(f=>f!=='check'&&f!=='remove')||flags.has('check')&&flags.has('remove')||!opts['candidate-id']?.trim()||Object.keys(opts).some(k=>k!=='candidate-id'))
+      die('favorite --candidate-id <当前简历ID> [--check | --remove] [--json]');
+    return favoriteResume(opts['candidate-id'],flags.has('check')?'check':flags.has('remove')?'remove':'add');
   }
   if (cmd === 'dismiss-contact-notice') {
     const {rest,flags,opts}=parseOpts(tail);

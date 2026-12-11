@@ -371,12 +371,12 @@ export const COMMAND_SPECS: CommandSpec[] = [
   },
   {
     name: 'favorite',
-    formalForms: [form('favorite-resume', [candidateId], [check])],
-    usage: 'favorite --candidate-id <当前简历ID> [--check] [--json]',
-    params: [{ flag: '--check', desc: '只读收藏状态' }],
-    requires: '搜索/推荐页已打开简历',
-    sideEffects: '仅未收藏时点击一次；不取消收藏',
-    pages: '搜索/推荐页',
+    formalForms: [form('favorite-resume', [candidateId], [check, value('--remove', '取消收藏')])],
+    usage: 'favorite --candidate-id <当前简历ID> [--check | --remove] [--json]',
+    params: [{ flag: '--check', desc: '只读收藏状态' }, { flag: '--remove', desc: '取消收藏（仅从已收藏→未收藏）' }],
+    requires: '搜索/推荐/深度搜索页已打开简历',
+    sideEffects: '默认仅未收藏时点击一次（幂等，不取消）；--remove 仅已收藏时点击一次取消（幂等，不重复收藏）；--check 只读',
+    pages: '搜索/推荐/深度搜索页',
   },
   {
     name: 'dismiss-contact-notice',
