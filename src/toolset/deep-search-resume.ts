@@ -39,6 +39,27 @@ export async function readDeepSearchResumeLayout(page: Page) {
   })()`) as { framePath: string | null; closeControlCount: number; canClose: boolean } | null;
 }
 
+/**
+ * 深度搜索页的候选人 ID 不在卡片上，只在已打开的 .ai-resume 查看器组件实例里。
+ * 收藏必须靠它做身份核验，否则无法区分「同一批里两个同名打码候选人」。
+ */
+export async function readDeepSearchResumeIdentity(page: Page) {
+  return await page.evaluate(`(() => {
+    ${VIEWER_SCRIPT}
+    if (!viewer) return null;
+    const vm = viewer.__vue__;
+    if (!vm || vm.$options?.name !== 'ai-resume') throw Error('深度搜索查看器组件不符');
+    const data = vm.$data || {};
+    const info = vm.geekInfo || {};
+    const id = data.encryptGeekId;
+    if (typeof id !== 'string' || !id.trim()) throw Error('深度搜索查看器缺少候选人 ID');
+    if (info.encryptGeekId !== id) throw Error('深度搜索查看器候选人 ID 双源不一致：viewer=' + id + ' geekInfo=' + info.encryptGeekId);
+    if (typeof data.collected !== 'boolean') throw Error('深度搜索查看器收藏状态缺失');
+    if (typeof data.isLikeLoading !== 'boolean') throw Error('深度搜索查看器收藏请求状态缺失');
+    return { candidateId: id, name: (info.geekName || '').trim(), collected: data.collected, busy: data.isLikeLoading };
+  })()`) as { candidateId: string; name: string; collected: boolean; busy: boolean } | null;
+}
+
 /** 卡片在页面上没有 geekId，只能靠「批次序号 + 卡片序号」定位；名字打码后同名的很常见。 */
 export type DeepSearchCardLocator = { group: number; index: number };
 

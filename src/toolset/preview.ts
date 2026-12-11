@@ -11,7 +11,7 @@ import { ONLINE_RESUME_IFRAME_WAIT_MAX_MS } from '../browser/index.js';
 import { withBossSessionPage } from '../common/boss_session_page.js';
 import { captureResumeByWheel } from '../common/resume_scroll_capture.js';
 import { ResumeFrameOpenError } from '../common/resume_frame_locator.js';
-import { openDeepSearchResume } from './deep-search-resume.js';
+import { openDeepSearchResume, readDeepSearchResumeIdentity } from './deep-search-resume.js';
 import {
   closeBossPaywallPopupIfPresent,
   describeBossPaywallPopupIfPresent,
@@ -99,7 +99,9 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
           throw error;
         }
         if (options.openOnly) {
+          const identity = await readDeepSearchResumeIdentity(page);
           const result = { name: target, job, status: 'open', sourceUrl: url, resumePath: new URL(inlineResume.url()).pathname,
+            ...(identity ? { candidateId: identity.candidateId } : {}),
             layout: 'inline', screenshot: false, closed: false };
           return options.json ? JSON.stringify(result) : `已打开深度搜索内嵌简历：${target}`;
         }
@@ -174,7 +176,14 @@ export async function runPreview(options: PreviewOptions): Promise<string> {
       const disclaimer =
         '说明：平台对在线简历的每日可查看次数有限，请按需使用、谨慎查看。';
 
-      if (options.json) return JSON.stringify({ name: target, ...(verifiedCandidateId ? {candidateId: verifiedCandidateId, identityVerified:true} : {}), ...(recovery?{recovery}:{}), sourceUrl: url, job, path: absPath, type: 'online-resume-screenshot', closed:false, next:'await-agent-result', ocr: resumeOcrRequest(absPath) });
+      if (options.json) {
+        // 深度搜索页的候选人 ID 只能从已打开的查看器组件读取，用于后续 favorite 身份核验。
+        if (inlineResume && !verifiedCandidateId) {
+          const identity = await readDeepSearchResumeIdentity(page);
+          if (identity) verifiedCandidateId = identity.candidateId;
+        }
+        return JSON.stringify({ name: target, ...(verifiedCandidateId ? {candidateId: verifiedCandidateId, identityVerified:true} : {}), ...(recovery?{recovery}:{}), sourceUrl: url, job, path: absPath, type: 'online-resume-screenshot', closed:false, next:'await-agent-result', ocr: resumeOcrRequest(absPath) });
+      }
 
       return [jobLine, `简历预览截图：${absPath}`, `OCR 待由 Agent 后台执行：ocr ${JSON.stringify(absPath)} --layout boss-online-resume --json`, '', disclaimer].join('\n');
     });
